@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -323,6 +327,61 @@ func TestProfileSyncVerifyDetectsSameMetadataEdit(t *testing.T) {
 	got, err := os.ReadFile(dp)
 	if err != nil || string(got) != "bbbb" {
 		t.Fatalf("--verify did not sync changed bytes: %q %v", got, err)
+	}
+}
+
+func TestSyncLockProcessHelper(t *testing.T) {
+	if os.Getenv("GOSYNC_LOCK_HELPER") == "" {
+		return
+	}
+	unlock, err := acquireSyncLock(context.Background(), os.Getenv("GOSYNC_LOCK_ROOT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(os.Stdout, "LOCKED")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	unlock()
+}
+
+func TestSyncRootLockIsExclusiveAcrossProcesses(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sync-root")
+	unlock, err := acquireSyncLock(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSyncLockProcessHelper$")
+	cmd.Env = append(os.Environ(), "GOSYNC_LOCK_HELPER=1", "GOSYNC_LOCK_ROOT="+root)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan string, 1)
+	go func() { line, _ := bufio.NewReader(stdout).ReadString('\n'); locked <- strings.TrimSpace(line) }()
+	select {
+	case line := <-locked:
+		t.Fatalf("child acquired parent-held lock: %q", line)
+	case <-time.After(150 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case line := <-locked:
+		if line != "LOCKED" {
+			t.Fatalf("child output %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("child did not acquire released lock")
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
 	}
 }
 
