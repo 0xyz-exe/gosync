@@ -152,8 +152,9 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		return fmt.Errorf("acquire synchronization lock: %w", err)
 	}
 	defer unlock()
+	var jobID string
 	if profileStore != nil && !*dryRun {
-		jobID, err := newID()
+		jobID, err = newID()
 		if err != nil {
 			return fmt.Errorf("create sync job ID: %w", err)
 		}
@@ -250,7 +251,7 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return fmt.Errorf("create destination: %w", err)
 	}
-	failures := transfer(ctx, src, dst, plan, *workers)
+	failures := transfer(ctx, src, dst, plan, *workers, profileStore, jobID)
 	for _, failure := range failures {
 		fmt.Fprintf(stderr, "copy %s: %v\n", failure.path, failure.err)
 	}
@@ -619,7 +620,7 @@ type transferError struct {
 	err  error
 }
 
-func transfer(ctx context.Context, srcRoot, dstRoot string, plan []action, workers int) []transferError {
+func transfer(ctx context.Context, srcRoot, dstRoot string, plan []action, workers int, state *store.Store, jobID string) []transferError {
 	jobs := make(chan action)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -629,9 +630,45 @@ func transfer(ctx context.Context, srcRoot, dstRoot string, plan []action, worke
 		go func() {
 			defer wg.Done()
 			for a := range jobs {
-				if err := copyOne(ctx, srcRoot, dstRoot, a); err != nil {
+				var operationID string
+				if state != nil {
+					var err error
+					operationID, err = newID()
+					if err == nil {
+						err = state.PrepareOperation(ctx, store.JournalEntry{ID: operationID, JobID: jobID, Operation: "copy", Path: a.relative, SourceHash: a.hash[:]})
+					}
+					if err != nil {
+						mu.Lock()
+						failures = append(failures, transferError{path: a.relative, err: fmt.Errorf("journal copy intent: %w", err)})
+						mu.Unlock()
+						continue
+					}
+				}
+				copyErr := copyOne(ctx, srcRoot, dstRoot, a)
+				if state != nil {
+					journalState := "committed"
+					if copyErr != nil {
+						journalState = "recovery_required"
+					}
+					stateErr := state.SetOperationState(context.Background(), operationID, "applied")
+					if stateErr == nil && journalState == "committed" {
+						stateErr = state.SetOperationState(context.Background(), operationID, "committed")
+					}
+					if stateErr != nil {
+						copyErr = fmt.Errorf("copy state uncertain; journal update failed: %w", stateErr)
+						if journalState == "committed" {
+							_ = state.SetOperationState(context.Background(), operationID, "recovery_required")
+						}
+					}
+					if journalState == "recovery_required" {
+						if e := state.SetOperationState(context.Background(), operationID, "recovery_required"); e != nil {
+							copyErr = fmt.Errorf("copy failed (%v); journal recovery update failed: %w", copyErr, e)
+						}
+					}
+				}
+				if copyErr != nil {
 					mu.Lock()
-					failures = append(failures, transferError{path: a.relative, err: err})
+					failures = append(failures, transferError{path: a.relative, err: copyErr})
 					mu.Unlock()
 				}
 			}

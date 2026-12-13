@@ -120,9 +120,14 @@ func TestSyncRunsPersistedProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs, err := state.ListJobs(context.Background(), "", 10)
-	state.Close()
 	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
+		state.Close()
 		t.Fatalf("job history: %+v %v", jobs, err)
+	}
+	pending, err := state.PendingOperations(context.Background())
+	state.Close()
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending journal operations: %+v %v", pending, err)
 	}
 	got, err := os.ReadFile(filepath.Join(dst, "note.txt"))
 	if err != nil || string(got) != "profile data" {
