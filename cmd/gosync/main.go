@@ -37,6 +37,11 @@ type action struct {
 	destinationExists bool
 }
 
+type fingerprint struct {
+	size    int64
+	modTime time.Time
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "gosync:", err)
@@ -70,6 +75,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	dbPath := fs.String("db", defaultDBPath(), "SQLite state database")
 	dryRun := fs.Bool("dry-run", false, "print plan without changing files")
 	workers := fs.Int("workers", 0, "maximum concurrent file copies (overrides profile)")
+	verify := fs.Bool("verify", false, "force SHA-256 hashing even when source metadata matches baseline")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -159,7 +165,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		targets = map[string]entry{}
 	}
 	var generation, baselineGeneration, sourceSnapshotGeneration, destinationSnapshotGeneration int64
-	var previousBaseline []store.SnapshotEntry
+	var previousBaseline, destinationObservation []store.SnapshotEntry
 	if profileStore != nil && !*dryRun {
 		previousBaseline, baselineGeneration, err = profileStore.LoadBaseline(ctx, profileID)
 		if err != nil {
@@ -167,9 +173,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		generation = 1
 		for _, side := range []string{"source", "destination"} {
-			_, previous, err := profileStore.LoadSnapshot(ctx, profileID, side)
+			observation, previous, err := profileStore.LoadSnapshot(ctx, profileID, side)
 			if err != nil {
 				return fmt.Errorf("load %s snapshot: %w", side, err)
+			}
+			if side == "destination" {
+				destinationObservation = observation
 			}
 			if side == "source" {
 				sourceSnapshotGeneration = previous
@@ -182,12 +191,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 	}
+	sourceCache := reusableHashes(sources, previousBaseline)
+	destinationCache := reusableHashes(targets, destinationObservation)
 	if profileStore != nil && len(previousBaseline) > 0 {
-		if err := validateBaselineConflicts(sources, targets, previousBaseline); err != nil {
+		if err := validateBaselineConflicts(sources, targets, previousBaseline, sourceCache, destinationCache); err != nil {
 			return fmt.Errorf("baseline conflict: %w", err)
 		}
 	}
-	plan, skipped, err := makePlan(sources, targets)
+	plan, skipped, err := makePlanCached(sources, targets, sourceCache, destinationCache, *verify)
 	if err != nil {
 		return fmt.Errorf("plan sync: %w", err)
 	}
@@ -250,7 +261,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func validateBaselineConflicts(source, destination map[string]entry, baseline []store.SnapshotEntry) error {
+func validateBaselineConflicts(source, destination map[string]entry, baseline []store.SnapshotEntry, sourceCache, destinationCache map[string][32]byte) error {
 	for _, prior := range baseline {
 		if !prior.Present {
 			continue
@@ -261,17 +272,25 @@ func validateBaselineConflicts(source, destination map[string]entry, baseline []
 			continue
 		}
 		if sourceExists {
-			h, err := hashStable(s.path, s.size, s.modTime)
-			if err != nil {
-				return err
+			h, ok := sourceCache[prior.Path]
+			if !ok {
+				var err error
+				h, err = hashStable(s.path, s.size, s.modTime)
+				if err != nil {
+					return err
+				}
 			}
 			if !destinationExists && !bytesEqual(h[:], prior.Hash) {
 				return fmt.Errorf("source changed while destination file disappeared: %q", prior.Path)
 			}
 			if destinationExists {
-				dh, err := hashStable(d.path, d.size, d.modTime)
-				if err != nil {
-					return err
+				dh, ok := destinationCache[prior.Path]
+				if !ok {
+					var err error
+					dh, err = hashStable(d.path, d.size, d.modTime)
+					if err != nil {
+						return err
+					}
 				}
 				if !bytesEqual(dh[:], prior.Hash) && !bytesEqual(dh[:], h[:]) {
 					return fmt.Errorf("destination diverged from successful baseline: %q", prior.Path)
@@ -469,6 +488,24 @@ func scan(ctx context.Context, root string) (map[string]entry, error) {
 }
 
 func makePlan(sources, targets map[string]entry) ([]action, int, error) {
+	return makePlanCached(sources, targets, nil, nil, true)
+}
+
+func reusableHashes(current map[string]entry, prior []store.SnapshotEntry) map[string][32]byte {
+	cache := make(map[string][32]byte, len(prior))
+	for _, item := range prior {
+		currentEntry, ok := current[item.Path]
+		if !ok || !item.Present || item.Type != "file" || currentEntry.size != item.Size || !currentEntry.modTime.Equal(item.ModTime) || len(item.Hash) != sha256.Size {
+			continue
+		}
+		var sum [32]byte
+		copy(sum[:], item.Hash)
+		cache[item.Path] = sum
+	}
+	return cache
+}
+
+func makePlanCached(sources, targets map[string]entry, sourceCache, destinationCache map[string][32]byte, forceVerify bool) ([]action, int, error) {
 	targetCase := make(map[string]string, len(targets))
 	for name := range targets {
 		targetCase[strings.ToLower(name)] = name
@@ -487,16 +524,24 @@ func makePlan(sources, targets map[string]entry) ([]action, int, error) {
 	skipped := 0
 	for _, name := range keys {
 		s := sources[name]
-		sourceHash, err := hashStable(s.path, s.size, s.modTime)
-		if err != nil {
-			return nil, skipped, fmt.Errorf("hash source %q: %w", name, err)
+		sourceHash, ok := sourceCache[name]
+		if forceVerify || !ok {
+			var err error
+			sourceHash, err = hashStable(s.path, s.size, s.modTime)
+			if err != nil {
+				return nil, skipped, fmt.Errorf("hash source %q: %w", name, err)
+			}
 		}
 		d, ok := targets[name]
 		a := action{source: s.path, relative: name, size: s.size, hash: sourceHash}
 		if ok {
-			destHash, err := hashStable(d.path, d.size, d.modTime)
-			if err != nil {
-				return nil, skipped, fmt.Errorf("hash destination %q: %w", name, err)
+			destHash, cached := destinationCache[name]
+			if forceVerify || !cached {
+				var err error
+				destHash, err = hashStable(d.path, d.size, d.modTime)
+				if err != nil {
+					return nil, skipped, fmt.Errorf("hash destination %q: %w", name, err)
+				}
 			}
 			a.destinationHash = destHash
 			a.destinationExists = true

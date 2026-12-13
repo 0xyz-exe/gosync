@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/0xyz-exe/gosync/internal/store"
 )
 
 func TestDryRunAndIncrementalCopy(t *testing.T) {
@@ -210,6 +213,62 @@ func TestProfileSyncSameSizeEditAndConflictPreservesBaseline(t *testing.T) {
 	got, err = os.ReadFile(dp)
 	if err != nil || string(got) != "operator" {
 		t.Fatalf("external data overwritten: %q %v", got, err)
+	}
+}
+
+func TestCachedPlanUsesBaselineAndForcedVerificationRehashes(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "source")
+	dst := filepath.Join(root, "destination")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sp, dp := filepath.Join(src, "file"), filepath.Join(dst, "file")
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.WriteFile(sp, []byte("aaaa"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dp, []byte("aaaa"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	sources, err := scan(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := scan(context.Background(), dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := hashStable(sp, sources["file"].size, sources["file"].modTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := []store.SnapshotEntry{{Path: "file", Type: "file", Size: 4, ModTime: stamp, Hash: hash[:], Present: true}}
+	if _, skipped, err := makePlanCached(sources, targets, reusableHashes(sources, baseline), reusableHashes(targets, baseline), false); err != nil || skipped != 1 {
+		t.Fatalf("cached plan: skipped=%d err=%v", skipped, err)
+	}
+	if err := os.WriteFile(sp, []byte("bbbb"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	sources, err = scan(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := makePlanCached(sources, targets, reusableHashes(sources, baseline), reusableHashes(targets, baseline), true)
+	if err != nil || len(plan) != 1 || string(plan[0].hash[:]) == string(hash[:]) {
+		t.Fatalf("forced hash did not detect same-metadata edit: plan=%+v err=%v", plan, err)
 	}
 }
 
