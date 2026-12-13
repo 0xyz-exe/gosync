@@ -158,7 +158,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	} else {
 		targets = map[string]entry{}
 	}
-	var generation, baselineGeneration int64
+	var generation, baselineGeneration, sourceSnapshotGeneration, destinationSnapshotGeneration int64
 	var previousBaseline []store.SnapshotEntry
 	if profileStore != nil && !*dryRun {
 		previousBaseline, baselineGeneration, err = profileStore.LoadBaseline(ctx, profileID)
@@ -170,6 +170,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 			_, previous, err := profileStore.LoadSnapshot(ctx, profileID, side)
 			if err != nil {
 				return fmt.Errorf("load %s snapshot: %w", side, err)
+			}
+			if side == "source" {
+				sourceSnapshotGeneration = previous
+			}
+			if side == "destination" {
+				destinationSnapshotGeneration = previous
 			}
 			if previous >= generation {
 				generation = previous + 1
@@ -230,10 +236,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("sync uncertain: verify destination snapshot: %w", err)
 		}
-		if err := profileStore.ReplaceSnapshot(ctx, profileID, "source", generation, finalSourceSnapshot); err != nil {
+		if err := profileStore.ReplaceSnapshot(ctx, profileID, "source", sourceSnapshotGeneration, generation, finalSourceSnapshot); err != nil {
 			return fmt.Errorf("sync uncertain: persist source observation: %w", err)
 		}
-		if err := profileStore.ReplaceSnapshot(ctx, profileID, "destination", generation, finalDestinationSnapshot); err != nil {
+		if err := profileStore.ReplaceSnapshot(ctx, profileID, "destination", destinationSnapshotGeneration, generation, finalDestinationSnapshot); err != nil {
 			return fmt.Errorf("sync uncertain: persist destination observation: %w", err)
 		}
 		if err := profileStore.CommitBaseline(ctx, profileID, baselineGeneration, generation, finalSourceSnapshot); err != nil {

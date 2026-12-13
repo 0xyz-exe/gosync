@@ -45,7 +45,7 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := SnapshotEntry{Path: "dir/file.txt", Type: "file", Size: 4, ModTime: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Hash: make([]byte, 32), Present: true}
-	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err != nil {
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 0, 1, []SnapshotEntry{e}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CommitBaseline(ctx, p.ID, 0, 1, []SnapshotEntry{e}); err != nil {
@@ -62,11 +62,15 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 	if baselineGeneration != 1 || len(original) != 1 {
 		t.Fatalf("baseline rollback: generation=%d entries=%+v", baselineGeneration, original)
 	}
-	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 2, []SnapshotEntry{e, bad}); err == nil {
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, 2, []SnapshotEntry{e, bad}); err == nil {
 		t.Fatal("invalid snapshot unexpectedly committed")
 	}
-	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err == nil {
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 0, 1, []SnapshotEntry{e}); err == nil {
 		t.Fatal("stale snapshot generation unexpectedly committed")
+	}
+	other := SnapshotEntry{Path: "other", Type: "file", Size: 1, Hash: make([]byte, 32), Present: true}
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 0, 2, []SnapshotEntry{other}); err == nil {
+		t.Fatal("stale snapshot writer unexpectedly committed")
 	}
 	if err := s.CommitBaseline(ctx, p.ID, 0, 1, []SnapshotEntry{e}); err == nil {
 		t.Fatal("stale baseline generation unexpectedly committed")

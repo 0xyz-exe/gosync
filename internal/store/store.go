@@ -132,7 +132,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 // ReplaceSnapshot atomically persists a complete scan generation. Call only after a successful full scan.
-func (s *Store) ReplaceSnapshot(ctx context.Context, profileID, side string, generation int64, entries []SnapshotEntry) error {
+func (s *Store) ReplaceSnapshot(ctx context.Context, profileID, side string, expectedGeneration, generation int64, entries []SnapshotEntry) error {
 	if side != "source" && side != "destination" {
 		return fmt.Errorf("invalid snapshot side %q", side)
 	}
@@ -147,6 +147,9 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, profileID, side string, gen
 	var current int64
 	if err := tx.QueryRowContext(ctx, `SELECT generation FROM snapshot_heads WHERE profile_id=? AND side=?`, profileID, side).Scan(&current); err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if current != expectedGeneration {
+		return fmt.Errorf("%s snapshot generation changed concurrently: expected %d, current %d", side, expectedGeneration, current)
 	}
 	if generation <= current {
 		return fmt.Errorf("snapshot generation %d is not newer than current generation %d", generation, current)
