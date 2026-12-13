@@ -12,12 +12,12 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 | M6 Distribution | Partial | Public repository and CI exist. No Docker support, screenshots, or release. |
 
 ## Latest evidence
-- Latest local and published commit: `87579773c4ee1dfdfd97b9c0c6c7a82ab1698486`.
-- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49107755203 — PASS on `87579773c4ee1dfdfd97b9c0c6c7a82ab1698486` (Windows, macOS, Linux tests/build/vet/module verification; Linux race).
+- Latest local and published commit: `be554eb2937c61aa51be60107bd2bf97d5deb39f`.
+- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49115839479 — PASS on `be554eb2937c61aa51be60107bd2bf97d5deb39f` (Windows, macOS, Linux tests/build/vet/module verification; Linux race).
 - Stored profile execution persists source/destination observations and advances successful copy baseline after transfer and full post-sync hash verification. Dry-run does not write state. Fail-closed detection rejects changed destination contents that conflict with a prior baseline.
 - Snapshot and baseline reads are transactionally consistent; writes compare-and-swap expected generations to reject stale writers. Stale generation regression tests pass.
-- Local checkpoint adds baseline/snapshot metadata reuse for profile planning; metadata match is heuristic and can miss content changes preserving size+mtime. Force SHA-256 mode bypasses that cache; direct path sync hashes unconditionally. Profile baseline divergence validation also reuses validated prior hashes. Verify local tests before publication; no new exact-head CI yet.
+- Local work in progress: profile planner now reuses matching baseline hashes by path/size/mtime; `--verify` forces content hashing. Same-metadata source edit test passes. Cache remains heuristic for file edits preserving metadata; post-sync verification hashes full trees.
 - Remaining major work: no durable job history, cross-process root lock, mirror/bidirectional reconciliation, journal/recovery, watcher/scheduler, API, dashboard, Docker, or screenshot gallery.
-- Latest local Windows `go test -count=1 ./...`, vet, module verification, build, `git diff --check`: PASS. Native Windows race testing unavailable (CGO disabled); Linux race passed in exact-head CI.
+- Latest local Windows tests, vet, module verification, build, and diff check passed. Coverage: 70.3%. Native Windows race unavailable (CGO disabled); latest exact-head Linux race was successful CI above.
 
 This ledger intentionally does not claim completion of the full project brief.
