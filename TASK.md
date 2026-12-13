@@ -12,12 +12,12 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 | M6 Distribution | Partial | Public repository and CI exist. No Docker support, screenshots, or release. |
 
 ## Latest evidence
-- Latest local and published commit: `be554eb2937c61aa51be60107bd2bf97d5deb39f`.
-- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49115839479 — PASS on `be554eb2937c61aa51be60107bd2bf97d5deb39f` (Windows, macOS, Linux tests/build/vet/module verification; Linux race).
-- Stored profile execution persists source/destination observations and advances successful copy baseline after transfer and full post-sync hash verification. Dry-run does not write state. Fail-closed detection rejects changed destination contents that conflict with a prior baseline.
-- Snapshot and baseline reads are transactionally consistent; writes compare-and-swap expected generations to reject stale writers. Stale generation regression tests pass.
-- Local work in progress: profile planner now reuses matching baseline hashes by path/size/mtime; `--verify` forces content hashing. Same-metadata source edit test passes. Cache remains heuristic for file edits preserving metadata; post-sync verification hashes full trees.
-- Remaining major work: no durable job history, cross-process root lock, mirror/bidirectional reconciliation, journal/recovery, watcher/scheduler, API, dashboard, Docker, or screenshot gallery.
-- Latest local Windows tests, vet, module verification, build, and diff check passed. Coverage: 70.3%. Native Windows race unavailable (CGO disabled); latest exact-head Linux race was successful CI above.
+- Latest local published commit: `b0c7115d089245647e9b3301c0790ef0041581e0`; a further cross-platform lock improvement is in progress.
+- Baseline planner uses stored hashes for matching path/size/modtime; `--verify` forces source and destination hashes. Metadata-preserving edits require `--verify`.
+- Stored profile runs persist job status/history. SQLite schema v3 includes a durable operation journal with state transitions and restart persistence tests; actual file copies are not yet journaled/recovered.
+- Root lock uses OS file locking, sorted canonical ancestor-path locks, cancellation-aware acquisition, held through scan/copy/verification/baseline. Local same-root contention/cancellation test passes. Cross-process subprocess proof is still missing.
+- Latest local Windows tests, vet, module verification, build and diff checks passed before current uncommitted lock tweak. Current latest exact-head CI run 49122905921 passed cross-platform and Linux race on 63e0024; local schema migration recursion fix is later and needs a new exact-head CI.
+- Still missing: robust process-level lock verification, operation-journal integration/recovery, safe mirror/bidirectional sync, conflict UX, watcher/scheduler, REST API/auth, dashboard, Docker, E2E screenshots/gallery, security scans, complete release.
+- Native Windows race is unavailable (CGO disabled); use Linux CI.
 
 This ledger intentionally does not claim completion of the full project brief.

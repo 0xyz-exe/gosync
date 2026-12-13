@@ -30,11 +30,24 @@ const lockFailImmediately = 1
 const lockViolation syscall.Errno = 33
 
 func acquireSyncLock(ctx context.Context, roots ...string) (func(), error) {
-	keys := make([]string, len(roots))
-	for i, root := range roots {
-		keys[i] = rootsLockKey([]string{root})
+	paths := make(map[string]struct{})
+	for _, root := range roots {
+		for p := filepath.Clean(root); ; p = filepath.Dir(p) {
+			paths[p] = struct{}{}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
 	}
-	sort.Strings(keys)
+	ordered := make([]string, 0, len(paths))
+	for p := range paths {
+		ordered = append(ordered, p)
+	}
+	sort.Strings(ordered)
+	keys := make([]string, len(ordered))
+	for i, p := range ordered {
+		keys[i] = rootsLockKey([]string{p})
+	}
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return nil, err
