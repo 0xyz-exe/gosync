@@ -110,6 +110,61 @@ func TestRemoveAbandonedTempsIsScopedAndOldOnly(t *testing.T) {
 	}
 }
 
+func TestRecoveryReplaysCopyWhenPreconditionsMatch(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "src"), filepath.Join(root, "dst"), filepath.Join(root, "state.db")
+	for _, d := range []string{src, dst} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newContent, oldContent := []byte("new source"), []byte("old destination")
+	if err := os.WriteFile(filepath.Join(src, "file"), newContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "file"), oldContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{ID: "replay", Name: "replay", Source: src, Destination: dst, Workers: 1, Enabled: true}
+	if err := s.CreateProfile(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateJob(context.Background(), "replay-job", p.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	sourceHash, oldHash := sha256.Sum256(newContent), sha256.Sum256(oldContent)
+	if err := s.PrepareOperation(context.Background(), store.JournalEntry{ID: "replay-op", JobID: "replay-job", Operation: "copy", Path: "file", SourceHash: sourceHash[:], DestinationHash: oldHash[:]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(context.Background(), "replay-op", "recovery_required"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := runRecovery([]string{"--db", db, "--profile", p.ID}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := os.ReadFile(filepath.Join(dst, "file"))
+	if err != nil || !bytes.Equal(actual, newContent) {
+		t.Fatalf("destination=%q err=%v", actual, err)
+	}
+	s, err = openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pending, err := s.PendingOperationsForProfile(context.Background(), p.ID)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+}
+
 func TestRecoveryRequiresProfile(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if err := runRecovery(nil, &out, &errOut); err == nil || !strings.Contains(err.Error(), "--profile required") {

@@ -11,10 +11,39 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/0xyz-exe/gosync/internal/store"
 )
 
-// runRecovery commits a pending copy only when destination bytes prove the
-// expected result; all ambiguous cases remain pending for manual reconciliation.
+// replayJournaledCopy reapplies an intent only when both current sides still
+// match the recorded preconditions, then relies on the normal atomic copier.
+func replayJournaledCopy(sourceRoot, destinationRoot string, op store.JournalEntry) error {
+	rel := filepath.FromSlash(op.Path)
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe journal path")
+	}
+	source := filepath.Join(sourceRoot, rel)
+	if err := rejectLinkedPath(sourceRoot, source); err != nil {
+		return err
+	}
+	info, err := os.Lstat(source)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeIrregular != 0 {
+		return fmt.Errorf("source is not a regular file")
+	}
+	h, err := hashStable(source, info.Size(), info.ModTime())
+	if err != nil || !bytes.Equal(h[:], op.SourceHash) {
+		return fmt.Errorf("source no longer matches journal intent")
+	}
+	a := action{source: source, relative: op.Path, size: info.Size(), hash: h}
+	if len(op.DestinationHash) == sha256.Size {
+		a.destinationExists = true
+		copy(a.destinationHash[:], op.DestinationHash)
+	} else if len(op.DestinationHash) != 0 {
+		return fmt.Errorf("invalid destination precondition")
+	}
+	return copyOne(context.Background(), sourceRoot, destinationRoot, a)
+}
+
 func removeAbandonedTemps(root string) error {
 	cutoff := time.Now().Add(-24 * time.Hour)
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
@@ -90,12 +119,31 @@ func runRecovery(args []string, out, errOut io.Writer) error {
 		if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
 			continue
 		}
-		info, err := os.Lstat(dst)
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeIrregular != 0 {
-			continue
-		}
-		h, err := hashFile(dst)
-		if err != nil || !bytes.Equal(h[:], op.SourceHash) {
+		info, statErr := os.Lstat(dst)
+		if statErr == nil {
+			if !info.Mode().IsRegular() || info.Mode()&os.ModeIrregular != 0 {
+				continue
+			}
+			h, err := hashFile(dst)
+			if err != nil {
+				continue
+			}
+			if !bytes.Equal(h[:], op.SourceHash) {
+				if len(op.DestinationHash) != sha256.Size || !bytes.Equal(h[:], op.DestinationHash) {
+					continue
+				}
+				if err := replayJournaledCopy(p.Source, p.Destination, op); err != nil {
+					continue
+				}
+			}
+		} else if os.IsNotExist(statErr) {
+			if len(op.DestinationHash) != 0 {
+				continue
+			}
+			if err := replayJournaledCopy(p.Source, p.Destination, op); err != nil {
+				continue
+			}
+		} else {
 			continue
 		}
 		if err := s.SetOperationState(context.Background(), op.ID, "committed"); err != nil {

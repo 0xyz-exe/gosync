@@ -647,7 +647,11 @@ func transfer(ctx context.Context, srcRoot, dstRoot string, plan []action, worke
 					var err error
 					operationID, err = newID()
 					if err == nil {
-						err = state.PrepareOperation(ctx, store.JournalEntry{ID: operationID, JobID: jobID, Operation: "copy", Path: a.relative, SourceHash: a.hash[:]})
+						var oldDestinationHash []byte
+						if a.destinationExists {
+							oldDestinationHash = a.destinationHash[:]
+						}
+						err = state.PrepareOperation(ctx, store.JournalEntry{ID: operationID, JobID: jobID, Operation: "copy", Path: a.relative, SourceHash: a.hash[:], DestinationHash: oldDestinationHash})
 					}
 					if err != nil {
 						mu.Lock()

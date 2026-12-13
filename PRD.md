@@ -50,7 +50,7 @@ Content SHA-256 is calculated in fixed-size buffers. Planner hashes regular file
 Reject overlapping roots and symlink roots; do not follow symlinks encountered during traversal; confine relative paths to roots; preserve destination-only files; do not expose filesystem access over a service. Residual TOCTOU and platform-specific replacement limitations must be documented and tested.
 
 ## Error handling and recovery
-Report per-file transfer failures; remove temporary files on ordinary errors; reruns re-scan and re-plan. Process-crash temporary cleanup, durable journal, exactly-once semantics, and crash reconciliation are not claimed.
+Report per-file transfer failures; remove temporary files on ordinary errors; reruns re-scan and re-plan. Profile copy intents persist source and prior destination hashes. `recover --profile` reconciles verified published content or replays only when source and destination still match journaled preconditions; ambiguous modifications remain pending and block sync. Old regular `.gosync-*.tmp` files are eligible for cleanup. This is not exactly-once execution and does not provide process-kill/failure-injection coverage for every crash boundary.
 
 ## Acceptance criteria
 - Repeat sync transfers zero files for unchanged trees.
