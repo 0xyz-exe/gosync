@@ -54,7 +54,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		_, err := fmt.Fprintln(stdout, "GoSync — safe local directory copy\n\nUsage:\n  gosync sync --source PATH --destination PATH [--dry-run] [--workers N]\n  gosync version")
+		_, err := fmt.Fprintln(stdout, "GoSync — safe local directory copy\n\nUsage:\n  gosync sync --source PATH --destination PATH [--dry-run] [--workers N]\n  gosync sync --profile NAME_OR_ID [--db PATH] [--dry-run] [--workers N]\n  gosync version")
 		return err
 	}
 	if args[0] != "sync" {
@@ -62,15 +62,51 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	source := fs.String("source", "", "source directory")
-	destination := fs.String("destination", "", "destination directory")
+	source := fs.String("source", "", "source directory (overrides profile)")
+	destination := fs.String("destination", "", "destination directory (overrides profile)")
+	profileName := fs.String("profile", "", "stored profile ID or name")
+	dbPath := fs.String("db", defaultDBPath(), "SQLite state database")
 	dryRun := fs.Bool("dry-run", false, "print plan without changing files")
-	workers := fs.Int("workers", runtime.NumCPU(), "maximum concurrent file copies")
+	workers := fs.Int("workers", 0, "maximum concurrent file copies (overrides profile)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *source == "" || *destination == "" {
-		return fmt.Errorf("--source and --destination are required; try --help")
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments")
+	}
+	if *profileName != "" {
+		s, err := openStore(*dbPath)
+		if err != nil {
+			return fmt.Errorf("open profile store: %w", err)
+		}
+		defer s.Close()
+		p, err := s.GetProfile(context.Background(), *profileName)
+		if err != nil {
+			return fmt.Errorf("load profile %q: %w", *profileName, err)
+		}
+		if !p.Enabled {
+			return fmt.Errorf("profile %q is disabled", *profileName)
+		}
+		if p.Mode != "copy" {
+			return fmt.Errorf("profile mode %q is not supported by sync", p.Mode)
+		}
+		if p.Ignores != "" {
+			return fmt.Errorf("profile ignore patterns are not supported yet")
+		}
+		if *source == "" {
+			*source = p.Source
+		}
+		if *destination == "" {
+			*destination = p.Destination
+		}
+		if *workers == 0 {
+			*workers = p.Workers
+		}
+	} else if *source == "" || *destination == "" {
+		return fmt.Errorf("--source and --destination are required without --profile; try --help")
+	}
+	if *workers == 0 {
+		*workers = runtime.NumCPU()
 	}
 	if *workers < 1 || *workers > 256 {
 		return fmt.Errorf("--workers must be between 1 and 256")

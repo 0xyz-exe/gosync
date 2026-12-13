@@ -98,6 +98,20 @@ func (s *Store) CreateProfile(ctx context.Context, p Profile) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO sync_profiles(id,name,source,destination,mode,workers,ignores,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, p.ID, p.Name, p.Source, p.Destination, p.Mode, p.Workers, p.Ignores, p.Enabled, now, now)
 	return err
 }
+func (s *Store) GetProfile(ctx context.Context, idOrName string) (Profile, error) {
+	var p Profile
+	var enabled int
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,source,destination,mode,workers,ignores,enabled,created_at,updated_at FROM sync_profiles WHERE id=? OR name=?`, idOrName, idOrName).Scan(&p.ID, &p.Name, &p.Source, &p.Destination, &p.Mode, &p.Workers, &p.Ignores, &enabled, &created, &updated)
+	if err != nil {
+		return Profile{}, err
+	}
+	p.Enabled = enabled != 0
+	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	return p, nil
+}
+
 func (s *Store) ListProfiles(ctx context.Context) ([]Profile, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,source,destination,mode,workers,ignores,enabled,created_at,updated_at FROM sync_profiles ORDER BY name`)
 	if err != nil {

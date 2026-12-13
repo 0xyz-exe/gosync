@@ -1,22 +1,21 @@
 # GoSync milestone ledger
 
+Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
+
 | Milestone | Status | Evidence / remaining |
 |---|---|---|
-| M1 Foundation | Partial | PRD, SQLite v1 migrations, persistent profile CRUD, `init`, `profile create/list/show/update/delete` CLI. Job/snapshot persistence and sync-by-profile remain pending. |
-| M2 Core copy sync | Partial | Scanner, streaming hashes with metadata rechecks, deterministic plan, dry run, bounded transfer, destination precondition checks, case-collision and reparse-point checks. Broader platform validation pending. |
-| M3 Advanced sync | Not done | Bidirectional mode, conflicts, baseline, journal, recovery, watcher/scheduler not implemented. |
-| M4 API/dashboard | Not done | No API/authentication/UI/E2E/screenshots. |
-| M5 Quality/security | Partial | Windows Go 1.27.5: full tests, vet, module verification and build pass. Race unavailable locally (CGO disabled); Linux race CI is configured but not run. Fuzz, benchmarks and security scanning pending. |
-| M6 Distribution | Not done | CI workflow local only; remote repository absent, no publication, Docker, screenshots, or release. |
+| M1 Foundation | Partial | SQLite schema v1, persistent profile CRUD, `init`; schema migration is minimal. No snapshots, baseline, durable job history, or operation records. |
+| M2 Core copy sync | Partial | Direct-path copy and `sync --profile ID_OR_NAME` execute with stored roots/workers. CLI source/destination/workers override profile values. Dry-run, incremental SHA-256 plan, bounded workers, transfer preconditions and safety checks. Profile ignore patterns are rejected as unsupported; verification flag unavailable. No profile-linked job/baseline state. |
+| M3 Advanced sync | Not done | Mirror deletion, genuine bidirectional reconciliation, conflict management, baseline, durable journal/recovery, watcher/scheduler not implemented. |
+| M4 API/dashboard | Not done | No REST API, authentication, dashboard, E2E, or screenshots. |
+| M5 Quality/security | Partial | Local Windows tests/vet/module verification/build passed. Exact-head cross-platform CI and Linux race passed at run 49091829713. Local Windows race remains blocked by CGO-disabled toolchain. Fuzzing, benchmarks, vulnerability/secret scans remain pending. |
+| M6 Distribution | Partial | Public repository and CI exist. No Docker support, screenshots, or release. |
 
-## Latest local evidence
-- `go test -count=1 ./...`: PASS on Windows Go 1.27.5; CLI tests plus SQLite-backed profile persistence/CRUD tests.
-- `go vet ./...`: PASS.
-- `go mod verify`: PASS.
-- `go test -cover ./...`: PASS; CLI package 67.2%, store package 72.1%, overall 56.8% (current branch; launch/main and CLI profile paths are less covered).
-- `go test -race ./...`: BLOCKED locally; bundled toolchain reports `go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`. Linux race workflow exists but has not run.
-- `go build ./...`: PASS.
-- `git diff --check`: PASS after current code/documentation changes.
-- GitHub lookup `0xyz-exe/gosync`: repository not found. Nothing published.
+## Latest evidence
+- Last verified local/remote commit before this change: `bfc327cdb0d9288885aabefa2448de709277b0bd`.
+- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49091829713 — PASS (Windows, macOS, Linux tests/build/vet/module checks; Linux race).
+- Prior Windows test defect (timestamp-resolution assumption) fixed in `bfc327c`; subsequent exact-head CI passed.
+- Local Windows `go test -count=1 ./...`, `go vet ./...`, `go mod verify`, `go build ./...`: PASS before profile-run addition. Re-run after the current change before commit.
+- Local `go test -race`: BLOCKED, `go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`; use Linux CI result for race evidence.
 
-This ledger intentionally does not claim completion of the supplied full-project brief.
+This ledger intentionally does not claim completion of the full project brief.

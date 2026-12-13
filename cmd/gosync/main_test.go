@@ -86,6 +86,48 @@ func TestProfileCLIUsesPersistentDatabase(t *testing.T) {
 	}
 }
 
+func TestSyncRunsPersistedProfile(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "source"), filepath.Join(root, "destination"), filepath.Join(root, "state.db")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "note.txt"), []byte("profile data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := run([]string{"profile", "create", "--db", db, "--name", "documents", "--source", src, "--destination", dst, "--workers", "2"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"sync", "--profile", "documents", "--db", db, "--dry-run"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "note.txt")); !os.IsNotExist(err) {
+		t.Fatal("profile dry-run changed destination")
+	}
+	out.Reset()
+	if err := run([]string{"sync", "--profile", "documents", "--db", db}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "note.txt"))
+	if err != nil || string(got) != "profile data" {
+		t.Fatalf("profile sync result %q, %v", got, err)
+	}
+	out.Reset()
+	if err := run([]string{"sync", "--profile", "documents", "--db", db}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "0 file(s), 0 byte(s); 1 unchanged") {
+		t.Fatalf("not incremental: %s", out.String())
+	}
+	if err := run([]string{"sync", "--profile", "missing", "--db", db, "--dry-run"}, &out, &stderr); err == nil {
+		t.Fatal("missing profile unexpectedly succeeded")
+	}
+}
+
 func TestValidateRootsRejectsOverlap(t *testing.T) {
 	root := t.TempDir()
 	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {

@@ -2,10 +2,10 @@
 
 GoSync is a local-first Go directory copy utility. The initial implementation provides deterministic dry-run planning, streaming SHA-256 comparisons, bounded concurrent transfers, and destination-local staged file writes. It is deliberately non-destructive: destination-only files are retained.
 
-> **Status: early development.** This is not yet the full synchronization platform described in `PRD.md`. There are no profiles, persistent database, bidirectional sync, mirror deletion, API, dashboard, authentication, crash journal, watcher, Docker image, or release. Do not use as a backup system without independent backups.
+> **Status: early development.** Profiles persist in SQLite and can run copy-mode sync jobs. This is not yet the full synchronization platform described in `PRD.md`: profiles do not persist snapshots, baselines, or job history; ignore patterns are not supported during execution; bidirectional sync, mirror deletion, API, dashboard, authentication, crash journal, watcher, Docker image, and release are not implemented. Do not use as a backup system without independent backups.
 
 ## Requirements
-Go 1.27 or newer (module target `go 1.27.0`). No third-party dependencies.
+Go 1.27 or newer (module target `go 1.27.0`). SQLite persistence uses the pure-Go `modernc.org/sqlite` driver.
 
 ## Quick start
 
@@ -13,12 +13,12 @@ Go 1.27 or newer (module target `go 1.27.0`). No third-party dependencies.
 go run ./cmd/gosync init
 go run ./cmd/gosync profile create --name documents --source ./source --destination ./backup
 go run ./cmd/gosync profile list
-go run ./cmd/gosync sync --source ./source --destination ./backup --dry-run
-go run ./cmd/gosync sync --source ./source --destination ./backup --workers 4
+go run ./cmd/gosync sync --profile documents --dry-run
+go run ./cmd/gosync sync --profile documents --workers 4
 go run ./cmd/gosync version
 ```
 
-The SQLite store currently persists profiles (`create`, `list`, `show`, `update`, `delete`) with `--db PATH` override; default path is under the user's config directory, or `GOSYNC_DB`. Only copy mode is currently accepted. Profiles are not yet used to launch sync jobs. The persistent schema currently has profiles and job records; snapshots, operation records, and baseline tables are not implemented.
+The SQLite store persists profiles (`create`, `list`, `show`, `update`, `delete`) with `--db PATH` override; default path is under the user's config directory, or `GOSYNC_DB`. `sync --profile NAME_OR_ID` runs the stored copy profile. `--source`, `--destination`, and `--workers` override stored values; unspecified values come from the profile. Without `--profile`, both paths are required and workers default to the available CPU count. Only copy mode is supported. Profile ignore patterns are currently rejected rather than silently ignored. No snapshots, baseline, durable job history, or operation records are implemented.
 
 `--workers` is bounded to 1–256. Source must be an existing real directory. Destination may be absent and will be created. Equal or nested source/destination roots are rejected. Symlinks and non-regular files are skipped; symlinks are not followed. Files are compared by size then SHA-256. A matching file is not rewritten. Copy mode never deletes destination-only files. A source changed since planning causes that file's transfer to fail rather than publishing stale bytes.
 
