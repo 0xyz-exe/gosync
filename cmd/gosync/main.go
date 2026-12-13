@@ -147,6 +147,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	unlock, err := acquireSyncLock(ctx, src, dst)
+	if err != nil {
+		return fmt.Errorf("acquire synchronization lock: %w", err)
+	}
+	defer unlock()
 	sources, err := scan(ctx, src)
 	if err != nil {
 		return fmt.Errorf("scan source: %w", err)

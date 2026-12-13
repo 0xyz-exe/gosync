@@ -312,6 +312,25 @@ func TestProfileSyncVerifyDetectsSameMetadataEdit(t *testing.T) {
 	}
 }
 
+func TestSyncRootLockIsExclusiveAndCancellationReleasesPartialLocks(t *testing.T) {
+	root := t.TempDir()
+	first, err := acquireSyncLock(context.Background(), filepath.Join(root, "source"), filepath.Join(root, "dest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := acquireSyncLock(ctx, filepath.Join(root, "source")); err == nil {
+		t.Fatal("overlapping root lock unexpectedly acquired")
+	}
+	first()
+	third, err := acquireSyncLock(context.Background(), filepath.Join(root, "source"))
+	if err != nil {
+		t.Fatalf("lock not released after cancellation: %v", err)
+	}
+	third()
+}
+
 func TestValidateRootsRejectsOverlap(t *testing.T) {
 	root := t.TempDir()
 	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {
