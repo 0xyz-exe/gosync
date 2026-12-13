@@ -193,6 +193,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	sourceCache := reusableHashes(sources, previousBaseline)
 	destinationCache := reusableHashes(targets, destinationObservation)
+	if *verify {
+		sourceCache = nil
+		destinationCache = nil
+	}
 	if profileStore != nil && len(previousBaseline) > 0 {
 		if err := validateBaselineConflicts(sources, targets, previousBaseline, sourceCache, destinationCache); err != nil {
 			return fmt.Errorf("baseline conflict: %w", err)
