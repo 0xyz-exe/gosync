@@ -48,11 +48,11 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CommitBaseline(ctx, p.ID, 1, []SnapshotEntry{e}); err != nil {
+	if err := s.CommitBaseline(ctx, p.ID, 0, 1, []SnapshotEntry{e}); err != nil {
 		t.Fatal(err)
 	}
 	bad := SnapshotEntry{Path: "bad", Type: "file", Size: 0, Hash: []byte{1}}
-	if err := s.CommitBaseline(ctx, p.ID, 2, []SnapshotEntry{e, bad}); err == nil {
+	if err := s.CommitBaseline(ctx, p.ID, 1, 2, []SnapshotEntry{e, bad}); err == nil {
 		t.Fatal("invalid baseline unexpectedly committed")
 	}
 	original, baselineGeneration, err := s.LoadBaseline(ctx, p.ID)
@@ -68,7 +68,7 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err == nil {
 		t.Fatal("stale snapshot generation unexpectedly committed")
 	}
-	if err := s.CommitBaseline(ctx, p.ID, 1, []SnapshotEntry{e}); err == nil {
+	if err := s.CommitBaseline(ctx, p.ID, 0, 1, []SnapshotEntry{e}); err == nil {
 		t.Fatal("stale baseline generation unexpectedly committed")
 	}
 	rows, generation, err := s.LoadSnapshot(ctx, p.ID, "source")
@@ -99,6 +99,34 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 	}
 	if baselineGeneration != 1 || len(baseline) != 1 || baseline[0].Path != e.Path {
 		t.Fatalf("reopened baseline: generation=%d rows=%+v", baselineGeneration, baseline)
+	}
+}
+
+func TestBaselineCompareAndSwapRejectsStaleWriter(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	p := Profile{ID: "p", Name: "p", Source: "s", Destination: "d", Workers: 1}
+	if err := s.CreateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	first := SnapshotEntry{Path: "a", Type: "file", Size: 1, Hash: make([]byte, 32), Present: true}
+	if err := s.CommitBaseline(ctx, p.ID, 0, 1, []SnapshotEntry{first}); err != nil {
+		t.Fatal(err)
+	}
+	second := SnapshotEntry{Path: "b", Type: "file", Size: 1, Hash: make([]byte, 32), Present: true}
+	if err := s.CommitBaseline(ctx, p.ID, 0, 2, []SnapshotEntry{second}); err == nil {
+		t.Fatal("stale writer unexpectedly committed")
+	}
+	rows, generation, err := s.LoadBaseline(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generation != 1 || len(rows) != 1 || rows[0].Path != "a" {
+		t.Fatalf("stale writer changed baseline: generation=%d rows=%+v", generation, rows)
 	}
 }
 

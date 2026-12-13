@@ -158,10 +158,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	} else {
 		targets = map[string]entry{}
 	}
-	var generation int64
+	var generation, baselineGeneration int64
 	var previousBaseline []store.SnapshotEntry
 	if profileStore != nil && !*dryRun {
-		previousBaseline, _, err = profileStore.LoadBaseline(ctx, profileID)
+		previousBaseline, baselineGeneration, err = profileStore.LoadBaseline(ctx, profileID)
 		if err != nil {
 			return fmt.Errorf("load successful baseline: %w", err)
 		}
@@ -236,7 +236,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err := profileStore.ReplaceSnapshot(ctx, profileID, "destination", generation, finalDestinationSnapshot); err != nil {
 			return fmt.Errorf("sync uncertain: persist destination observation: %w", err)
 		}
-		if err := profileStore.CommitBaseline(ctx, profileID, generation, finalSourceSnapshot); err != nil {
+		if err := profileStore.CommitBaseline(ctx, profileID, baselineGeneration, generation, finalSourceSnapshot); err != nil {
 			return fmt.Errorf("sync uncertain: baseline was not advanced: %w", err)
 		}
 	}

@@ -215,7 +215,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, profileID, side string) ([]Sna
 }
 
 // CommitBaseline replaces the successful state only after the caller completed the entire sync.
-func (s *Store) CommitBaseline(ctx context.Context, profileID string, generation int64, entries []SnapshotEntry) error {
+func (s *Store) CommitBaseline(ctx context.Context, profileID string, expectedGeneration, generation int64, entries []SnapshotEntry) error {
 	if generation < 1 {
 		return fmt.Errorf("baseline generation must be positive")
 	}
@@ -227,6 +227,9 @@ func (s *Store) CommitBaseline(ctx context.Context, profileID string, generation
 	var current int64
 	if err := tx.QueryRowContext(ctx, `SELECT generation FROM baseline_heads WHERE profile_id=?`, profileID).Scan(&current); err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if current != expectedGeneration {
+		return fmt.Errorf("baseline generation changed concurrently: expected %d, current %d", expectedGeneration, current)
 	}
 	if generation <= current {
 		return fmt.Errorf("baseline generation %d is not newer than current generation %d", generation, current)
