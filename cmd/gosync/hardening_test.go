@@ -150,7 +150,7 @@ func TestHashStableDetectsMutationSinceScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte("mutated"), 0644); err != nil {
+	if err := os.WriteFile(p, []byte("mutated content with another size"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hashStable(p, info.Size(), info.ModTime()); err == nil {
