@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDryRunAndIncrementalCopy(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "source"), filepath.Join(root, "dest")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "hello.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "unrelated.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := run([]string{"sync", "--source", src, "--destination", dst, "--dry-run"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "hello.txt")); !os.IsNotExist(err) {
+		t.Fatal("dry-run mutated destination")
+	}
+	if !strings.Contains(out.String(), "Plan: 1 file(s)") {
+		t.Fatalf("unexpected plan: %s", out.String())
+	}
+	out.Reset()
+	if err := run([]string{"sync", "--source", src, "--destination", dst, "--workers", "2"}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "hello.txt"))
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("copy result %q, %v", got, err)
+	}
+	got, err = os.ReadFile(filepath.Join(dst, "unrelated.txt"))
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("unrelated file lost: %q, %v", got, err)
+	}
+	out.Reset()
+	if err := run([]string{"sync", "--source", src, "--destination", dst}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "0 file(s), 0 byte(s); 1 unchanged") {
+		t.Fatalf("not incremental: %s", out.String())
+	}
+}
+
+func TestValidateRootsRejectsOverlap(t *testing.T) {
+	root := t.TempDir()
+	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {
+		t.Fatal("expected nested root rejection")
+	}
+}
+
+func TestCopyRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	if err := copyOne(context.Background(), root, root, action{relative: "../escape"}); err == nil {
+		t.Fatal("expected traversal rejection")
+	}
+}
+
+func TestCopyPreservesDestinationOnSourceChange(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "source"), filepath.Join(root, "dest")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(src, "file")
+	if err := os.WriteFile(p, []byte("planned"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := hashFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dst, "file")
+	if err := os.WriteFile(old, []byte("original destination"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = copyOne(context.Background(), src, dst, action{relative: "file", size: 7, hash: h})
+	if err == nil {
+		t.Fatal("expected source change rejection")
+	}
+	got, readErr := os.ReadFile(old)
+	if readErr != nil || string(got) != "original destination" {
+		t.Fatalf("destination changed: %q %v", got, readErr)
+	}
+}
