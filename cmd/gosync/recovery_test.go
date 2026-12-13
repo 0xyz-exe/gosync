@@ -165,6 +165,107 @@ func TestRecoveryReplaysCopyWhenPreconditionsMatch(t *testing.T) {
 	}
 }
 
+func TestRecoveryReplaysCopyToAbsentDestination(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "src"), filepath.Join(root, "dst"), filepath.Join(root, "state.db")
+	for _, d := range []string{src, dst} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content := []byte("restore absent destination")
+	if err := os.Mkdir(filepath.Join(src, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "nested", "file"), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{ID: "absent", Name: "absent", Source: src, Destination: dst, Workers: 1, Enabled: true}
+	if err := s.CreateProfile(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateJob(context.Background(), "absent-job", p.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.Sum256(content)
+	if err := s.PrepareOperation(context.Background(), store.JournalEntry{ID: "absent-op", JobID: "absent-job", Operation: "copy", Path: "nested/file", SourceHash: h[:]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(context.Background(), "absent-op", "recovery_required"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := runRecovery([]string{"--db", db, "--profile", p.ID}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "nested", "file"))
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+}
+
+func TestRecoveryPreservesChangedDestination(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "src"), filepath.Join(root, "dst"), filepath.Join(root, "state.db")
+	for _, d := range []string{src, dst} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newBytes, oldBytes, external := []byte("new"), []byte("old"), []byte("user edit")
+	if err := os.WriteFile(filepath.Join(src, "file"), newBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "file"), external, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{ID: "changed", Name: "changed", Source: src, Destination: dst, Workers: 1, Enabled: true}
+	if err := s.CreateProfile(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateJob(context.Background(), "changed-job", p.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	sourceHash, oldHash := sha256.Sum256(newBytes), sha256.Sum256(oldBytes)
+	if err := s.PrepareOperation(context.Background(), store.JournalEntry{ID: "changed-op", JobID: "changed-job", Operation: "copy", Path: "file", SourceHash: sourceHash[:], DestinationHash: oldHash[:]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(context.Background(), "changed-op", "recovery_required"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := runRecovery([]string{"--db", db, "--profile", p.ID}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "file"))
+	if err != nil || !bytes.Equal(got, external) {
+		t.Fatalf("modified external file: %q %v", got, err)
+	}
+	s, err = openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pending, err := s.PendingOperationsForProfile(context.Background(), p.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+}
+
 func TestRecoveryRequiresProfile(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if err := runRecovery(nil, &out, &errOut); err == nil || !strings.Contains(err.Error(), "--profile required") {
