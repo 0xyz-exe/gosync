@@ -10,10 +10,37 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // runRecovery commits a pending copy only when destination bytes prove the
 // expected result; all ambiguous cases remain pending for manual reconciliation.
+func removeAbandonedTemps(root string) error {
+	cutoff := time.Now().Add(-24 * time.Hour)
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || !strings.HasPrefix(d.Name(), ".gosync-") || !strings.HasSuffix(d.Name(), ".tmp") {
+			return nil
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		return os.Remove(path)
+	})
+}
+
 func runRecovery(args []string, out, errOut io.Writer) error {
 	fs := flag.NewFlagSet("recover", flag.ContinueOnError)
 	fs.SetOutput(errOut)
@@ -42,6 +69,9 @@ func runRecovery(args []string, out, errOut io.Writer) error {
 		return err
 	}
 	defer unlock()
+	if err := removeAbandonedTemps(p.Destination); err != nil {
+		return fmt.Errorf("remove abandoned temporary files: %w", err)
+	}
 	ops, err := s.PendingOperationsForProfile(context.Background(), p.ID)
 	if err != nil {
 		return err

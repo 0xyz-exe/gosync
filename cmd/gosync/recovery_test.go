@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0xyz-exe/gosync/internal/store"
 )
@@ -80,6 +81,33 @@ func TestRecoveryCommitsOnlyMatchingDestination(t *testing.T) {
 	}
 	_ = hash
 	_ = s.Close()
+}
+
+func TestRemoveAbandonedTempsIsScopedAndOldOnly(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, ".gosync-old.tmp")
+	fresh := filepath.Join(root, ".gosync-new.tmp")
+	other := filepath.Join(root, "keep.tmp")
+	for _, p := range []string{old, fresh, other} {
+		if err := os.WriteFile(p, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeAbandonedTemps(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old temp remains: %v", err)
+	}
+	for _, p := range []string{fresh, other} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("removed protected file %s: %v", p, err)
+		}
+	}
 }
 
 func TestRecoveryRequiresProfile(t *testing.T) {

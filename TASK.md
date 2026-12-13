@@ -4,7 +4,7 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 
 | Milestone | Status | Evidence / remaining |
 |---|---|---|
-| M1 Foundation | Partial | SQLite schema v3, persistent profiles, snapshots/baselines, durable jobs and operation journal. Profile copies journal intent/results. `recover --profile` now reconciles a copy only when destination SHA-256 matches intended source hash; ambiguous rows stay pending. Idempotency/external-modification test passes; complete replay and crash-point coverage remain pending. |
+| M1 Foundation | Partial | SQLite schema v3, persistent profiles, snapshots/baselines, durable jobs and operation journal. Profile copies journal intent/results. `recover --profile` commits an interrupted copy only when the destination SHA-256 matches the intended source; ambiguous rows stay pending. Recovery removes only old regular `.gosync-*.tmp` files under destination, skipping symlinks. Idempotency/external-change/temp cleanup tests pass; full crash-point replay remains pending. |
 | M2 Core copy sync | Partial | Direct-path and stored copy profiles execute; baseline cache/`--verify`; stored jobs/history; cross-process OS root locking (subprocess test); successful profile copies have journaled intent and terminal state. Fail-closed pending-operation check blocks sync until `recover` reconciles provably completed writes. Ignore patterns rejected. |
 | M3 Advanced sync | Not done | Mirror deletion, genuine bidirectional reconciliation, conflict management, baseline, durable journal/recovery, watcher/scheduler not implemented. |
 | M4 API/dashboard | Not done | No REST API, authentication, dashboard, E2E, or screenshots. |
