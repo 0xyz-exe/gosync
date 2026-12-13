@@ -1,0 +1,5 @@
+coverage.out
+gosync.exe
+*.db
+*.db-shm
+*.db-wal

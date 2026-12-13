@@ -10,10 +10,15 @@ Go 1.27 or newer (module target `go 1.27.0`). No third-party dependencies.
 ## Quick start
 
 ```sh
+go run ./cmd/gosync init
+go run ./cmd/gosync profile create --name documents --source ./source --destination ./backup
+go run ./cmd/gosync profile list
 go run ./cmd/gosync sync --source ./source --destination ./backup --dry-run
 go run ./cmd/gosync sync --source ./source --destination ./backup --workers 4
 go run ./cmd/gosync version
 ```
+
+The SQLite store currently persists profiles (`create`, `list`, `show`, `update`, `delete`) with `--db PATH` override; default path is under the user's config directory, or `GOSYNC_DB`. Only copy mode is currently accepted. Profiles are not yet used to launch sync jobs. The persistent schema currently has profiles and job records; snapshots, operation records, and baseline tables are not implemented.
 
 `--workers` is bounded to 1–256. Source must be an existing real directory. Destination may be absent and will be created. Equal or nested source/destination roots are rejected. Symlinks and non-regular files are skipped; symlinks are not followed. Files are compared by size then SHA-256. A matching file is not rewritten. Copy mode never deletes destination-only files. A source changed since planning causes that file's transfer to fail rather than publishing stale bytes.
 
@@ -21,7 +26,7 @@ Dry-run prints the proposed file copies and byte estimate. It does not create th
 
 ## Safety and limitations
 
-Each transfer writes a temporary file in the destination directory, checks the planned content hash, syncs the file, then renames it into place. Ordinary transfer failures clean up the temporary file. Replacement semantics differ across platforms; Windows replacement uses a backup/rename sequence and is not a crash-atomic transaction. There is no persistent journal, directory fsync guarantee, restart reconciliation, ACL/ownership preservation, conflict detection against destination edits after planning, ignore rules, or process-crash cleanup. Avoid concurrent external edits to either tree while running. Use tested independent backups for important data.
+Each transfer writes a temporary file in the destination directory, checks the planned content hash, syncs the file, rechecks the planned destination state, then renames it into place. Ordinary transfer failures clean up temporary files. Go's `os.Rename` semantics differ by platform; no cross-platform crash-atomic guarantee is claimed. A narrow time-of-check/time-of-use window remains between destination revalidation and rename. Profiles can be stored in SQLite, but jobs do not persist a baseline or recovery journal. There is no directory fsync guarantee, startup recovery, ACL/ownership preservation, ignore-rule enforcement, or process-crash temporary cleanup. Avoid concurrent external edits to either tree while running. Use tested independent backups for important data.
 
 The scanner records regular files, not empty directories. Metadata-based hash caching is not used. Hashing both trees is I/O intensive. Path checks do not eliminate all filesystem TOCTOU races, especially with hostile concurrent directory mutation.
 
@@ -41,6 +46,7 @@ go build ./cmd/gosync
 - Security and threat model: [SECURITY.md](SECURITY.md)
 - Stack: [TECHSTACK.md](TECHSTACK.md)
 - Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Verified engineering notes: [SKILLS.md](SKILLS.md)
 - License: [LICENSE](LICENSE)
 
 No dashboard screenshots or benchmark results are included: neither UI nor reproducible benchmark suite exists yet.

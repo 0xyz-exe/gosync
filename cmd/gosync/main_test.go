@@ -55,6 +55,37 @@ func TestDryRunAndIncrementalCopy(t *testing.T) {
 	}
 }
 
+func TestProfileCLIUsesPersistentDatabase(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "source"), filepath.Join(root, "destination")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(root, "state.db")
+	var out, stderr bytes.Buffer
+	args := []string{"profile", "create", "--db", db, "--name", "docs", "--source", src, "--destination", dst}
+	if err := run(args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(out.String())
+	if id == "" {
+		t.Fatal("profile ID missing")
+	}
+	out.Reset()
+	if err := run([]string{"profile", "list", "--db", db}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "docs") {
+		t.Fatalf("profile missing after reopen: %s", out.String())
+	}
+	if err := run([]string{"profile", "delete", "--db", db, "--id", id}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestValidateRootsRejectsOverlap(t *testing.T) {
 	root := t.TempDir()
 	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {

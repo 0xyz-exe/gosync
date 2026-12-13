@@ -20,8 +20,8 @@ Developers, administrators, and individuals need repeatable local copies of dire
 4. Inspect per-file errors and retry after correcting filesystem conditions.
 
 ## Functional requirements
-- Profiles: initial CLI invocation supplies source/destination directly; persisted reusable profiles are planned, not implemented.
-- Mode: `copy` only. No deletion, mirror, bidirectional mode, conflict policy, watcher, scheduler, or profile CRUD in initial increment.
+- Profiles: initial CLI invocation supplies source/destination directly. A SQLite profile store now supports create/list/update/delete at the storage layer; CLI integration and root validation at profile CRUD boundaries remain pending.
+- Mode: `copy` only. No deletion, mirror, bidirectional mode, conflict policy, watcher, or scheduler in initial increment.
 - Scanner: recursively enumerate regular files and directories, skip symlinks and unsupported file types, use slash-normalized relative paths, surface scan errors.
 - Planner: SHA-256 comparison; stable sorted actions; files absent/different are copied; identical files skipped; destination-only entries retained.
 - Dry run: show planned copy/update/skip counts and bytes; never create or mutate destination files.
@@ -65,4 +65,4 @@ Report per-file transfer failures; remove temporary files on ordinary errors; re
 M1 foundation and PRD; M2 copy scanner/planner/transfer; M3 persisted state and bidirectional safety design; M4 API/dashboard only if secure authorization is established; M5 failure, fuzz, race, platform tests; M6 distribution, CI, publication and authentic UI evidence.
 
 ## Scope limits
-The supplied target brief describes a much larger product than can be honestly claimed from a scaffold. This PRD deliberately distinguishes the first useful copy-mode increment from planned features. SQLite, API, dashboard, Docker, bidirectional sync, recovery journal, authentication, benchmarks, and screenshots remain pending until implemented and verified.
+The supplied target brief describes a much larger product than can be honestly claimed from a scaffold. The SQLite profile persistence layer now exists; CLI profile commands are implemented. Sync-from-profile execution and durability state beyond profile/job schema remain planned. SQLite, API, dashboard, Docker, bidirectional sync, recovery journal, authentication, benchmarks, and screenshots remain pending until implemented and verified.

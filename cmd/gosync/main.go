@@ -15,20 +15,24 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 const version = "0.1.0-dev"
 
 type entry struct {
-	path string
-	mode os.FileMode
-	size int64
+	path    string
+	mode    os.FileMode
+	size    int64
+	modTime time.Time
 }
 
 type action struct {
-	source, relative string
-	size             int64
-	hash             [32]byte
+	source, relative  string
+	size              int64
+	hash              [32]byte
+	destinationHash   [32]byte
+	destinationExists bool
 }
 
 func main() {
@@ -39,6 +43,12 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "profile" {
+		return runProfile(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "init" {
+		return runInit(args[1:], stdout, stderr)
+	}
 	if len(args) == 1 && args[0] == "version" {
 		_, err := fmt.Fprintln(stdout, version)
 		return err
@@ -76,6 +86,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err := validateRoots(src, dst); err != nil {
 		return err
 	}
+	src, err = resolvedPath(src)
+	if err != nil {
+		return fmt.Errorf("resolve source: %w", err)
+	}
+	dst, err = resolvedPath(dst)
+	if err != nil {
+		return fmt.Errorf("resolve destination: %w", err)
+	}
+	if err := validateRoots(src, dst); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sources, err := scan(ctx, src)
@@ -95,7 +116,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	} else {
 		targets = map[string]entry{}
 	}
-	plan, skipped := makePlan(src, sources, targets)
+	plan, skipped, err := makePlan(sources, targets)
+	if err != nil {
+		return fmt.Errorf("plan sync: %w", err)
+	}
 	var total int64
 	for _, a := range plan {
 		total += a.size
@@ -125,19 +149,59 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+func resolvedPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	current := abs
+	var suffix []string
+	for {
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Abs(resolved)
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", err
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
+}
+
 func validateRoots(src, dst string) error {
 	for _, p := range []string{src, dst} {
-		info, err := os.Lstat(p)
-		if err != nil {
-			if p == src || !os.IsNotExist(err) {
-				return fmt.Errorf("inspect root %q: %w", p, err)
+		linked, err := isReparsePoint(p)
+		if err != nil && !(p == dst && os.IsNotExist(err)) {
+			return fmt.Errorf("inspect root %q: %w", p, err)
+		}
+		info, statErr := os.Lstat(p)
+		if statErr != nil {
+			if p == src || !os.IsNotExist(statErr) {
+				return fmt.Errorf("inspect root %q: %w", p, statErr)
 			}
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if linked || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("root %q must be a real directory, not a symlink", p)
 		}
 	}
+	canonicalSrc, err := resolvedPath(src)
+	if err != nil {
+		return fmt.Errorf("resolve source root: %w", err)
+	}
+	canonicalDst, err := resolvedPath(dst)
+	if err != nil {
+		return fmt.Errorf("resolve destination root: %w", err)
+	}
+	src, dst = canonicalSrc, canonicalDst
 	rel, err := filepath.Rel(src, dst)
 	if err != nil {
 		return err
@@ -157,6 +221,7 @@ func validateRoots(src, dst string) error {
 
 func scan(ctx context.Context, root string) (map[string]entry, error) {
 	entries := make(map[string]entry)
+	caseKeys := make(map[string]string)
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -167,15 +232,23 @@ func scan(ctx context.Context, root string) (map[string]entry, error) {
 		if path == root {
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
+		linked, err := isReparsePoint(path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		// Treat Windows reparse points and Unix symlinks alike: never traverse or copy them.
+		if linked || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+			if info.IsDir() || d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
+		if info.IsDir() {
+			return nil
 		}
 		if !info.Mode().IsRegular() {
 			return nil
@@ -185,13 +258,27 @@ func scan(ctx context.Context, root string) (map[string]entry, error) {
 			return err
 		}
 		name = filepath.ToSlash(name)
-		entries[name] = entry{path: path, mode: info.Mode(), size: info.Size()}
+		folded := strings.ToLower(name)
+		if prior, ok := caseKeys[folded]; ok && prior != name {
+			return fmt.Errorf("case-insensitive path collision: %q and %q", prior, name)
+		}
+		caseKeys[folded] = name
+		entries[name] = entry{path: path, mode: info.Mode(), size: info.Size(), modTime: info.ModTime()}
 		return nil
 	})
 	return entries, err
 }
 
-func makePlan(src string, sources, targets map[string]entry) ([]action, int) {
+func makePlan(sources, targets map[string]entry) ([]action, int, error) {
+	targetCase := make(map[string]string, len(targets))
+	for name := range targets {
+		targetCase[strings.ToLower(name)] = name
+	}
+	for name := range sources {
+		if other, ok := targetCase[strings.ToLower(name)]; ok && other != name {
+			return nil, 0, fmt.Errorf("case-insensitive source/destination collision: %q and %q", name, other)
+		}
+	}
 	keys := make([]string, 0, len(sources))
 	for name := range sources {
 		keys = append(keys, name)
@@ -201,22 +288,56 @@ func makePlan(src string, sources, targets map[string]entry) ([]action, int) {
 	skipped := 0
 	for _, name := range keys {
 		s := sources[name]
-		d, ok := targets[name]
-		sourceHash, err := hashFile(s.path)
+		sourceHash, err := hashStable(s.path, s.size, s.modTime)
 		if err != nil {
-			plan = append(plan, action{source: s.path, relative: name, size: s.size})
-			continue
+			return nil, skipped, fmt.Errorf("hash source %q: %w", name, err)
 		}
-		if ok && s.size == d.size {
-			destHash, err := hashFile(d.path)
-			if err == nil && sourceHash == destHash {
+		d, ok := targets[name]
+		a := action{source: s.path, relative: name, size: s.size, hash: sourceHash}
+		if ok {
+			destHash, err := hashStable(d.path, d.size, d.modTime)
+			if err != nil {
+				return nil, skipped, fmt.Errorf("hash destination %q: %w", name, err)
+			}
+			a.destinationHash = destHash
+			a.destinationExists = true
+			if s.size == d.size && sourceHash == destHash {
 				skipped++
 				continue
 			}
 		}
-		plan = append(plan, action{source: s.path, relative: name, size: s.size, hash: sourceHash})
+		plan = append(plan, a)
 	}
-	return plan, skipped
+	return plan, skipped, nil
+}
+
+func hashStable(path string, expectedSize int64, expectedTime time.Time) ([32]byte, error) {
+	linked, err := isReparsePoint(path)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	before, err := os.Lstat(path)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if linked || before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
+		return [32]byte{}, fmt.Errorf("not a regular non-symlink file")
+	}
+	if before.Size() != expectedSize || !before.ModTime().Equal(expectedTime) {
+		return [32]byte{}, fmt.Errorf("file changed since scan")
+	}
+	sum, err := hashFile(path)
+	if err != nil {
+		return sum, err
+	}
+	after, err := os.Lstat(path)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if after.Mode()&os.ModeSymlink != 0 || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return [32]byte{}, fmt.Errorf("file changed while hashing")
+	}
+	return sum, nil
 }
 
 type transferError struct {
@@ -261,6 +382,9 @@ send:
 
 // ponytail: per-file atomic publication; durable multi-operation recovery needs a journal.
 func copyOne(ctx context.Context, srcRoot, dstRoot string, a action) error {
+	if err := rejectLinkedPath(srcRoot, a.source); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -280,6 +404,9 @@ func copyOne(ctx context.Context, srcRoot, dstRoot string, a action) error {
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return fmt.Errorf("source is not a regular file")
+	}
+	if err := rejectLinkedPath(dstRoot, filepath.Dir(destination)); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
@@ -324,8 +451,11 @@ func copyOne(ctx context.Context, srcRoot, dstRoot string, a action) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if current, err := os.Lstat(source); err != nil || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+	if current, err := os.Lstat(source); err != nil || current.Mode()&os.ModeSymlink != 0 || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
 		return fmt.Errorf("source changed before publication")
+	}
+	if err := verifyDestinationPrecondition(destination, a); err != nil {
+		return err
 	}
 	return replaceFile(tmp, destination)
 }
@@ -367,32 +497,33 @@ func hashFile(path string) ([32]byte, error) {
 	return sum, nil
 }
 
-func replaceFile(tmp, destination string) error {
-	if runtime.GOOS == "windows" {
-		if _, err := os.Lstat(destination); err == nil {
-			backup, err := os.CreateTemp(filepath.Dir(destination), ".gosync-backup-*.tmp")
-			if err != nil {
-				return err
-			}
-			backupPath := backup.Name()
-			if err := backup.Close(); err != nil {
-				os.Remove(backupPath)
-				return err
-			}
-			if err := os.Remove(backupPath); err != nil {
-				return err
-			}
-			if err := os.Rename(destination, backupPath); err != nil {
-				return err
-			}
-			if err := os.Rename(tmp, destination); err != nil {
-				_ = os.Rename(backupPath, destination)
-				return err
-			}
-			return os.Remove(backupPath)
+func verifyDestinationPrecondition(destination string, a action) error {
+	info, err := os.Lstat(destination)
+	if !a.destinationExists {
+		if os.IsNotExist(err) {
+			return nil
 		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("destination appeared after planning")
 	}
-	return os.Rename(tmp, destination)
+	if err != nil {
+		return fmt.Errorf("destination changed after planning: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("destination is no longer a regular file")
+	}
+	actual, err := hashStable(destination, info.Size(), info.ModTime())
+	if err != nil {
+		return fmt.Errorf("recheck destination: %w", err)
+	}
+	if actual != a.destinationHash {
+		return fmt.Errorf("destination changed after planning")
+	}
+	return nil
 }
+
+func replaceFile(tmp, destination string) error { return os.Rename(tmp, destination) }
 
 var _ io.Writer = (*digest)(nil)
