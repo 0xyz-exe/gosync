@@ -91,7 +91,7 @@ func runRecovery(args []string, out, errOut io.Writer) error {
 			continue
 		}
 		info, err := os.Lstat(dst)
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeIrregular != 0 {
 			continue
 		}
 		h, err := hashFile(dst)
