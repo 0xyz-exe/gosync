@@ -12,10 +12,11 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 | M6 Distribution | Partial | Public repository and CI exist. No Docker support, screenshots, or release. |
 
 ## Latest evidence
-- Last committed local/remote commit: `cf81e0f0c999cadd69770ceb8f0febe533eae619`.
-- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49096366515 — PASS on `cf81e0f0c999cadd69770ceb8f0febe533eae619` (Windows, macOS, Linux test/build/vet/module checks; Linux race).
-- Profile execution added and passed local integration test in that commit; CLI path/worker overrides documented.
-- Local commits: `e9d0cd6` adds snapshot/baseline schema and storage; latest working-tree changes integrate snapshots and successful copy baselines into profile sync, plus fail-closed destination divergence handling. Baselines are stored but do not drive planning; no durable jobs or cross-process lock.
-- Local `go test -race`: BLOCKED, `go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`; latest supported race evidence is exact-head Linux CI above.
+- Latest local and published commit: `87579773c4ee1dfdfd97b9c0c6c7a82ab1698486`.
+- Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49107755203 — PASS on `87579773c4ee1dfdfd97b9c0c6c7a82ab1698486` (Windows, macOS, Linux tests/build/vet/module verification; Linux race).
+- Stored profile execution persists source/destination observations and advances successful copy baseline after transfer and full post-sync hash verification. Dry-run does not write state. Fail-closed detection rejects changed destination contents that conflict with a prior baseline.
+- Snapshot and baseline reads are transactionally consistent; writes compare-and-swap expected generations to reject stale writers. Stale generation regression tests pass.
+- Baseline CAS prevents stale writers but is not used for incremental planning. Every sync still hashes both trees; explicit forced verification flag not implemented. No durable job history, cross-process root lock, mirror/bidirectional reconciliation, journal/recovery, watcher/scheduler, API, dashboard, Docker, or screenshot gallery.
+- Latest local Windows `go test -count=1 ./...`, vet, module verification, build, `git diff --check`: PASS. Native Windows race testing unavailable (CGO disabled); Linux race passed in exact-head CI.
 
 This ledger intentionally does not claim completion of the full project brief.
