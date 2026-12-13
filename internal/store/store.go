@@ -431,7 +431,7 @@ func (s *Store) SetOperationState(ctx context.Context, id, state string) error {
 	if state != "applied" && state != "committed" && state != "recovery_required" {
 		return fmt.Errorf("invalid journal state %q", state)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE operation_journal SET state=?,updated_at=? WHERE id=? AND ((state='prepared' AND ? IN ('applied','recovery_required')) OR (state='applied' AND ? IN ('committed','recovery_required')))`, state, time.Now().UTC().Format(time.RFC3339Nano), id, state, state)
+	res, err := s.db.ExecContext(ctx, `UPDATE operation_journal SET state=?,updated_at=? WHERE id=? AND ((state='prepared' AND ? IN ('applied','recovery_required')) OR (state='applied' AND ? IN ('committed','recovery_required')) OR (state='recovery_required' AND ?='committed'))`, state, time.Now().UTC().Format(time.RFC3339Nano), id, state, state, state)
 	if err != nil {
 		return err
 	}

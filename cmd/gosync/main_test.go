@@ -223,6 +223,15 @@ func TestProfileSyncSameSizeEditAndConflictPreservesBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	jobs, err := state.ListJobs(context.Background(), profiles[0].ID, 10)
+	state.Close()
+	if err != nil || len(jobs) != 3 || jobs[0].Status != "failed" {
+		t.Fatalf("failed job history: %+v err=%v", jobs, err)
+	}
+	state, err = openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	baselineAfter, generationAfter, err := state.LoadBaseline(context.Background(), profiles[0].ID)
 	state.Close()
 	if err != nil || generationAfter != generation || len(baselineAfter) != len(baseline) {
