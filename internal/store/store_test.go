@@ -179,6 +179,16 @@ func TestJobHistoryAndJournalTransitionsSurviveReopen(t *testing.T) {
 	if err := s.SetOperationState(ctx, "op", "applied"); err == nil {
 		t.Fatal("invalid state regression accepted")
 	}
+	if err := s.CreateJob(ctx, "j2", p.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareOperation(ctx, JournalEntry{ID: "pending", JobID: "j2", Operation: "copy", Path: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.PendingOperationsForProfile(ctx, p.ID)
+	if err != nil || len(pending) != 1 || pending[0].ID != "pending" {
+		t.Fatalf("pending recovery rows=%+v err=%v", pending, err)
+	}
 }
 
 func TestProfileMutations(t *testing.T) {

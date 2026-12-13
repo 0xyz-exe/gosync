@@ -224,6 +224,15 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		sourceCache = nil
 		destinationCache = nil
 	}
+	if profileStore != nil && !*dryRun {
+		pending, err := profileStore.PendingOperationsForProfile(ctx, profileID)
+		if err != nil {
+			return fmt.Errorf("load recovery journal: %w", err)
+		}
+		if len(pending) > 0 {
+			return fmt.Errorf("profile has %d uncommitted file operation(s); recovery or manual reconciliation required", len(pending))
+		}
+	}
 	if profileStore != nil && len(previousBaseline) > 0 {
 		if err := validateBaselineConflicts(sources, targets, previousBaseline, sourceCache, destinationCache); err != nil {
 			return fmt.Errorf("baseline conflict: %w", err)

@@ -443,7 +443,18 @@ func (s *Store) SetOperationState(ctx context.Context, id, state string) error {
 }
 
 func (s *Store) PendingOperations(ctx context.Context) ([]JournalEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,operation,relative_path,state,source_hash,destination_hash,created_at,updated_at FROM operation_journal WHERE state!='committed' ORDER BY created_at,id`)
+	return s.pendingOperations(ctx, "")
+}
+
+func (s *Store) PendingOperationsForProfile(ctx context.Context, profileID string) ([]JournalEntry, error) {
+	if profileID == "" {
+		return nil, fmt.Errorf("profile ID is required")
+	}
+	return s.pendingOperations(ctx, profileID)
+}
+
+func (s *Store) pendingOperations(ctx context.Context, profileID string) ([]JournalEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.job_id,o.operation,o.relative_path,o.state,o.source_hash,o.destination_hash,o.created_at,o.updated_at FROM operation_journal o JOIN sync_jobs j ON j.id=o.job_id WHERE o.state!='committed' AND (?='' OR j.profile_id=?) ORDER BY o.created_at,o.id`, profileID, profileID)
 	if err != nil {
 		return nil, err
 	}
