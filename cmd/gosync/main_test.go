@@ -145,6 +145,74 @@ func TestSyncRunsPersistedProfile(t *testing.T) {
 	}
 }
 
+func TestProfileSyncSameSizeEditAndConflictPreservesBaseline(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "source"), filepath.Join(root, "destination"), filepath.Join(root, "state.db")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sp, dp := filepath.Join(src, "a.txt"), filepath.Join(dst, "a.txt")
+	if err := os.WriteFile(sp, []byte("aaaa"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := run([]string{"profile", "create", "--db", db, "--name", "baseline", "--source", src, "--destination", dst}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"sync", "--profile", "baseline", "--db", db}
+	if err := run(args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp, []byte("bbbb"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dp)
+	if err != nil || string(got) != "bbbb" {
+		t.Fatalf("same-size edit not copied: %q %v", got, err)
+	}
+	state, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := state.ListProfiles(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, generation, err := state.LoadBaseline(context.Background(), profiles[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
+	if generation != 2 || len(baseline) != 1 {
+		t.Fatalf("baseline before conflict: gen=%d entries=%d", generation, len(baseline))
+	}
+	if err := os.WriteFile(dp, []byte("operator"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, &out, &stderr); err == nil {
+		t.Fatal("independent destination edit should fail closed")
+	}
+	state, err = openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baselineAfter, generationAfter, err := state.LoadBaseline(context.Background(), profiles[0].ID)
+	state.Close()
+	if err != nil || generationAfter != generation || len(baselineAfter) != len(baseline) {
+		t.Fatalf("failed sync changed baseline: gen=%d entries=%d err=%v", generationAfter, len(baselineAfter), err)
+	}
+	got, err = os.ReadFile(dp)
+	if err != nil || string(got) != "operator" {
+		t.Fatalf("external data overwritten: %q %v", got, err)
+	}
+}
+
 func TestValidateRootsRejectsOverlap(t *testing.T) {
 	root := t.TempDir()
 	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {

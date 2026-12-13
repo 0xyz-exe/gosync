@@ -159,7 +159,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		targets = map[string]entry{}
 	}
 	var generation int64
+	var previousBaseline []store.SnapshotEntry
 	if profileStore != nil && !*dryRun {
+		previousBaseline, _, err = profileStore.LoadBaseline(ctx, profileID)
+		if err != nil {
+			return fmt.Errorf("load successful baseline: %w", err)
+		}
 		generation = 1
 		for _, side := range []string{"source", "destination"} {
 			_, previous, err := profileStore.LoadSnapshot(ctx, profileID, side)
@@ -169,6 +174,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 			if previous >= generation {
 				generation = previous + 1
 			}
+		}
+	}
+	if profileStore != nil && len(previousBaseline) > 0 {
+		if err := validateBaselineConflicts(sources, targets, previousBaseline); err != nil {
+			return fmt.Errorf("baseline conflict: %w", err)
 		}
 	}
 	plan, skipped, err := makePlan(sources, targets)
@@ -231,6 +241,38 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	fmt.Fprintf(stdout, "Synced %d file(s).\n", len(plan))
+	return nil
+}
+
+func validateBaselineConflicts(source, destination map[string]entry, baseline []store.SnapshotEntry) error {
+	for _, prior := range baseline {
+		if !prior.Present {
+			continue
+		}
+		s, sourceExists := source[prior.Path]
+		d, destinationExists := destination[prior.Path]
+		if !sourceExists && !destinationExists {
+			continue
+		}
+		if sourceExists {
+			h, err := hashStable(s.path, s.size, s.modTime)
+			if err != nil {
+				return err
+			}
+			if !destinationExists && !bytesEqual(h[:], prior.Hash) {
+				return fmt.Errorf("source changed while destination file disappeared: %q", prior.Path)
+			}
+			if destinationExists {
+				dh, err := hashStable(d.path, d.size, d.modTime)
+				if err != nil {
+					return err
+				}
+				if !bytesEqual(dh[:], prior.Hash) && !bytesEqual(dh[:], h[:]) {
+					return fmt.Errorf("destination diverged from successful baseline: %q", prior.Path)
+				}
+			}
+		}
+	}
 	return nil
 }
 

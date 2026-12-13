@@ -20,7 +20,8 @@ Developers, administrators, and individuals need repeatable local copies of dire
 4. Inspect per-file errors and retry after correcting filesystem conditions.
 
 ## Functional requirements
-- Profiles: initial CLI invocation supplies source/destination directly. A SQLite profile store now supports create/list/update/delete at the storage layer; CLI integration and root validation at profile CRUD boundaries remain pending.
+- Profiles: SQLite persistence supports create/list/show/update/delete; `sync --profile ID_OR_NAME` executes enabled copy profiles. Roots are validated during profile creation/update and sync. Profile ignore patterns are rejected until implemented.
+- Stored profile syncs persist complete source and destination observations separately from a successful copy baseline. The baseline advances only after successful transfers and full post-sync content verification. Dry-runs do not mutate database state. Baselines do not yet drive planning or caching; every run rehashes files. If baseline persistence fails after filesystem writes, command returns an uncertainty error and the previous baseline remains authoritative.
 - Mode: `copy` only. No deletion, mirror, bidirectional mode, conflict policy, watcher, or scheduler in initial increment.
 - Scanner: recursively enumerate regular files and directories, skip symlinks and unsupported file types, use slash-normalized relative paths, surface scan errors.
 - Planner: SHA-256 comparison; stable sorted actions; files absent/different are copied; identical files skipped; destination-only entries retained.

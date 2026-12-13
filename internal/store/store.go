@@ -144,6 +144,13 @@ func (s *Store) ReplaceSnapshot(ctx context.Context, profileID, side string, gen
 		return err
 	}
 	defer tx.Rollback()
+	var current int64
+	if err := tx.QueryRowContext(ctx, `SELECT generation FROM snapshot_heads WHERE profile_id=? AND side=?`, profileID, side).Scan(&current); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if generation <= current {
+		return fmt.Errorf("snapshot generation %d is not newer than current generation %d", generation, current)
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM file_snapshots WHERE profile_id=? AND side=?`, profileID, side); err != nil {
 		return err
 	}
@@ -217,6 +224,13 @@ func (s *Store) CommitBaseline(ctx context.Context, profileID string, generation
 		return err
 	}
 	defer tx.Rollback()
+	var current int64
+	if err := tx.QueryRowContext(ctx, `SELECT generation FROM baseline_heads WHERE profile_id=?`, profileID).Scan(&current); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if generation <= current {
+		return fmt.Errorf("baseline generation %d is not newer than current generation %d", generation, current)
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_baselines WHERE profile_id=?`, profileID); err != nil {
 		return err
 	}
@@ -245,11 +259,16 @@ func (s *Store) CommitBaseline(ctx context.Context, profileID string, generation
 }
 
 func (s *Store) LoadBaseline(ctx context.Context, profileID string) ([]SnapshotEntry, int64, error) {
-	var generation int64
-	if err := s.db.QueryRowContext(ctx, `SELECT generation FROM baseline_heads WHERE profile_id=?`, profileID).Scan(&generation); err != nil && err != sql.ErrNoRows {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT relative_path,file_type,file_size,mod_time,content_hash FROM sync_baselines WHERE profile_id=? ORDER BY relative_path`, profileID)
+	defer tx.Rollback()
+	var generation int64
+	if err := tx.QueryRowContext(ctx, `SELECT generation FROM baseline_heads WHERE profile_id=?`, profileID).Scan(&generation); err != nil && err != sql.ErrNoRows {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT relative_path,file_type,file_size,mod_time,content_hash FROM sync_baselines WHERE profile_id=? ORDER BY relative_path`, profileID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -265,7 +284,10 @@ func (s *Store) LoadBaseline(ctx context.Context, profileID string) ([]SnapshotE
 		e.Present = true
 		entries = append(entries, e)
 	}
-	return entries, generation, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return entries, generation, tx.Commit()
 }
 
 func (s *Store) CreateProfile(ctx context.Context, p Profile) error {

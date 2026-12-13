@@ -15,7 +15,7 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 - Last committed local/remote commit: `cf81e0f0c999cadd69770ceb8f0febe533eae619`.
 - Exact-head CI: https://github.com/0xyz-exe/gosync/actions/runs/49096366515 — PASS on `cf81e0f0c999cadd69770ceb8f0febe533eae619` (Windows, macOS, Linux test/build/vet/module checks; Linux race).
 - Profile execution added and passed local integration test in that commit; CLI path/worker overrides documented.
-- Current uncommitted M2.2 slice adds schema v2 snapshot/baseline storage and transaction/reopen tests. Local Windows `go test -count=1 ./...`, vet, module verification, build, and `git diff --check`: PASS. It is storage groundwork only; it is not integrated with sync, scanning, cache policy, or baseline advancement.
+- Local commits: `e9d0cd6` adds snapshot/baseline schema and storage; latest working-tree changes integrate snapshots and successful copy baselines into profile sync, plus fail-closed destination divergence handling. Baselines are stored but do not drive planning; no durable jobs or cross-process lock.
 - Local `go test -race`: BLOCKED, `go: -race requires cgo; enable cgo by setting CGO_ENABLED=1`; latest supported race evidence is exact-head Linux CI above.
 
 This ledger intentionally does not claim completion of the full project brief.
