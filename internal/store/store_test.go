@@ -134,6 +134,53 @@ func TestBaselineCompareAndSwapRejectsStaleWriter(t *testing.T) {
 	}
 }
 
+func TestJobHistoryAndJournalTransitionsSurviveReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	p := Profile{ID: "p", Name: "p", Source: "s", Destination: "d", Workers: 1}
+	if err := s.CreateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateJob(ctx, "j", p.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareOperation(ctx, JournalEntry{ID: "op", JobID: "j", Operation: "copy", Path: "x", SourceHash: make([]byte, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, "op", "applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperationState(ctx, "op", "committed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishJob(ctx, "j", "succeeded", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	jobs, err := s.ListJobs(ctx, p.ID, 10)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
+		t.Fatalf("jobs=%+v err=%v", jobs, err)
+	}
+	pending, err := s.PendingOperations(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	if err := s.SetOperationState(ctx, "op", "applied"); err == nil {
+		t.Fatal("invalid state regression accepted")
+	}
+}
+
 func TestProfileMutations(t *testing.T) {
 	s, err := Open(":memory:")
 	if err != nil {

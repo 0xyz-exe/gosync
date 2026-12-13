@@ -125,7 +125,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(2,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return s.Migrate(ctx)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -395,6 +398,65 @@ func (s *Store) UpdateProfile(ctx context.Context, p Profile) error {
 		return sql.ErrNoRows
 	}
 	return err
+}
+
+type JournalEntry struct {
+	ID              string    `json:"id"`
+	JobID           string    `json:"job_id"`
+	Operation       string    `json:"operation"`
+	Path            string    `json:"path"`
+	State           string    `json:"state"`
+	SourceHash      []byte    `json:"source_hash,omitempty"`
+	DestinationHash []byte    `json:"destination_hash,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func (s *Store) PrepareOperation(ctx context.Context, e JournalEntry) error {
+	if e.ID == "" || e.JobID == "" || e.Path == "" || (e.Operation != "copy" && e.Operation != "delete") {
+		return fmt.Errorf("invalid journal operation")
+	}
+	if (len(e.SourceHash) != 0 && len(e.SourceHash) != 32) || (len(e.DestinationHash) != 0 && len(e.DestinationHash) != 32) {
+		return fmt.Errorf("journal hashes must be SHA-256")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO operation_journal(id,job_id,operation,relative_path,state,source_hash,destination_hash,created_at,updated_at) VALUES(?,?,?,?,'prepared',?,?,?,?)`, e.ID, e.JobID, e.Operation, e.Path, e.SourceHash, e.DestinationHash, now, now)
+	return err
+}
+
+func (s *Store) SetOperationState(ctx context.Context, id, state string) error {
+	if state != "applied" && state != "committed" && state != "recovery_required" {
+		return fmt.Errorf("invalid journal state %q", state)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE operation_journal SET state=?,updated_at=? WHERE id=? AND ((state='prepared' AND ? IN ('applied','recovery_required')) OR (state='applied' AND ? IN ('committed','recovery_required')))`, state, time.Now().UTC().Format(time.RFC3339Nano), id, state, state)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+func (s *Store) PendingOperations(ctx context.Context) ([]JournalEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,operation,relative_path,state,source_hash,destination_hash,created_at,updated_at FROM operation_journal WHERE state!='committed' ORDER BY created_at,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []JournalEntry{}
+	for rows.Next() {
+		var e JournalEntry
+		var created, updated string
+		if err := rows.Scan(&e.ID, &e.JobID, &e.Operation, &e.Path, &e.State, &e.SourceHash, &e.DestinationHash, &created, &updated); err != nil {
+			return nil, err
+		}
+		e.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		e.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 type Job struct {

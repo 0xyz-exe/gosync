@@ -4,7 +4,7 @@ Repository: https://github.com/0xyz-exe/gosync (public), branch `main`.
 
 | Milestone | Status | Evidence / remaining |
 |---|---|---|
-| M1 Foundation | Partial | SQLite schema v3, persistent profile CRUD, `init`, transactional source/destination snapshots and successful-baseline persistence. Stored profile executions persist job status/history; `operation_journal` schema migration added as a recovery foundation, but operations are not yet journaled/replayed. |
+| M1 Foundation | Partial | SQLite schema v3, persistent profile CRUD, `init`, transactional source/destination snapshots and successful-baseline persistence. Stored profile executions persist job status/history; journal supports prepared/applied/committed/recovery-required records with transition tests and reopen persistence. Journal is not yet integrated into file operations or replay/reconciliation. |
 | M2 Core copy sync | Partial | Direct-path and stored copy profiles execute; baseline metadata cache supports incremental planning with `--verify` full planning hashes; profile runs persist observations and advance baselines only after transfer and full post-sync verification. Dry-run avoids state writes. Cross-process locks for each root acquired in sorted order before scans and held through baseline advancement; local contention/cancellation regression passes. Durable profile job status/history implemented; interruption/failure-injection coverage remains missing. Ignore patterns rejected. |
 | M3 Advanced sync | Not done | Mirror deletion, genuine bidirectional reconciliation, conflict management, baseline, durable journal/recovery, watcher/scheduler not implemented. |
 | M4 API/dashboard | Not done | No REST API, authentication, dashboard, E2E, or screenshots. |
