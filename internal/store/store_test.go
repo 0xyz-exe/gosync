@@ -65,6 +65,12 @@ func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
 	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 2, []SnapshotEntry{e, bad}); err == nil {
 		t.Fatal("invalid snapshot unexpectedly committed")
 	}
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err == nil {
+		t.Fatal("stale snapshot generation unexpectedly committed")
+	}
+	if err := s.CommitBaseline(ctx, p.ID, 1, []SnapshotEntry{e}); err == nil {
+		t.Fatal("stale baseline generation unexpectedly committed")
+	}
 	rows, generation, err := s.LoadSnapshot(ctx, p.ID, "source")
 	if err != nil {
 		t.Fatal(err)
