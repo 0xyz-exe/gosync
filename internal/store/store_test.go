@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestProfilesPersistAcrossReopen(t *testing.T) {
@@ -29,6 +30,69 @@ func TestProfilesPersistAcrossReopen(t *testing.T) {
 	}
 	if len(profiles) != 1 || profiles[0].Name != "docs" || profiles[0].Workers != 3 {
 		t.Fatalf("unexpected profiles: %+v", profiles)
+	}
+}
+
+func TestSnapshotsAndBaselinePersistAtomically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	p := Profile{ID: "snapshot-profile", Name: "snapshot", Source: "/s", Destination: "/d", Workers: 1}
+	if err := s.CreateProfile(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	e := SnapshotEntry{Path: "dir/file.txt", Type: "file", Size: 4, ModTime: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Hash: make([]byte, 32), Present: true}
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 1, []SnapshotEntry{e}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitBaseline(ctx, p.ID, 1, []SnapshotEntry{e}); err != nil {
+		t.Fatal(err)
+	}
+	bad := SnapshotEntry{Path: "bad", Type: "file", Size: 0, Hash: []byte{1}}
+	if err := s.CommitBaseline(ctx, p.ID, 2, []SnapshotEntry{e, bad}); err == nil {
+		t.Fatal("invalid baseline unexpectedly committed")
+	}
+	original, baselineGeneration, err := s.LoadBaseline(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baselineGeneration != 1 || len(original) != 1 {
+		t.Fatalf("baseline rollback: generation=%d entries=%+v", baselineGeneration, original)
+	}
+	if err := s.ReplaceSnapshot(ctx, p.ID, "source", 2, []SnapshotEntry{e, bad}); err == nil {
+		t.Fatal("invalid snapshot unexpectedly committed")
+	}
+	rows, generation, err := s.LoadSnapshot(ctx, p.ID, "source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generation != 1 || len(rows) != 1 || rows[0].Path != e.Path {
+		t.Fatalf("snapshot after rollback: generation=%d rows=%+v", generation, rows)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, generation, err = s.LoadSnapshot(ctx, p.ID, "source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if generation != 1 || len(rows) != 1 || string(rows[0].Hash) != string(e.Hash) {
+		t.Fatalf("reopened snapshot: generation=%d rows=%+v", generation, rows)
+	}
+	baseline, baselineGeneration, err := s.LoadBaseline(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baselineGeneration != 1 || len(baseline) != 1 || baseline[0].Path != e.Path {
+		t.Fatalf("reopened baseline: generation=%d rows=%+v", baselineGeneration, baseline)
 	}
 }
 

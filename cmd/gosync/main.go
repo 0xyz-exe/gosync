@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/0xyz-exe/gosync/internal/store"
 )
 
 const version = "0.1.0-dev"
@@ -74,16 +76,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments")
 	}
+	var profileStore *store.Store
+	var profileID string
 	if *profileName != "" {
 		s, err := openStore(*dbPath)
 		if err != nil {
 			return fmt.Errorf("open profile store: %w", err)
 		}
-		defer s.Close()
-		p, err := s.GetProfile(context.Background(), *profileName)
+		profileStore = s
+		defer profileStore.Close()
+		p, err := profileStore.GetProfile(context.Background(), *profileName)
 		if err != nil {
 			return fmt.Errorf("load profile %q: %w", *profileName, err)
 		}
+		profileID = p.ID
 		if !p.Enabled {
 			return fmt.Errorf("profile %q is disabled", *profileName)
 		}
@@ -152,6 +158,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 	} else {
 		targets = map[string]entry{}
 	}
+	var generation int64
+	if profileStore != nil && !*dryRun {
+		generation = 1
+		for _, side := range []string{"source", "destination"} {
+			_, previous, err := profileStore.LoadSnapshot(ctx, profileID, side)
+			if err != nil {
+				return fmt.Errorf("load %s snapshot: %w", side, err)
+			}
+			if previous >= generation {
+				generation = previous + 1
+			}
+		}
+	}
 	plan, skipped, err := makePlan(sources, targets)
 	if err != nil {
 		return fmt.Errorf("plan sync: %w", err)
@@ -181,8 +200,104 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if len(failures) != 0 {
 		return fmt.Errorf("%d transfer(s) failed", len(failures))
 	}
+	if profileStore != nil {
+		finalSource, err := scan(ctx, src)
+		if err != nil {
+			return fmt.Errorf("sync uncertain: post-sync source scan failed: %w", err)
+		}
+		finalDestination, err := scan(ctx, dst)
+		if err != nil {
+			return fmt.Errorf("sync uncertain: post-sync destination scan failed: %w", err)
+		}
+		if err := verifyCopyResult(finalSource, finalDestination); err != nil {
+			return fmt.Errorf("sync uncertain: post-sync verification failed: %w", err)
+		}
+		finalSourceSnapshot, err := snapshotEntries(finalSource)
+		if err != nil {
+			return fmt.Errorf("sync uncertain: verify source snapshot: %w", err)
+		}
+		finalDestinationSnapshot, err := snapshotEntries(finalDestination)
+		if err != nil {
+			return fmt.Errorf("sync uncertain: verify destination snapshot: %w", err)
+		}
+		if err := profileStore.ReplaceSnapshot(ctx, profileID, "source", generation, finalSourceSnapshot); err != nil {
+			return fmt.Errorf("sync uncertain: persist source observation: %w", err)
+		}
+		if err := profileStore.ReplaceSnapshot(ctx, profileID, "destination", generation, finalDestinationSnapshot); err != nil {
+			return fmt.Errorf("sync uncertain: persist destination observation: %w", err)
+		}
+		if err := profileStore.CommitBaseline(ctx, profileID, generation, finalSourceSnapshot); err != nil {
+			return fmt.Errorf("sync uncertain: baseline was not advanced: %w", err)
+		}
+	}
 	fmt.Fprintf(stdout, "Synced %d file(s).\n", len(plan))
 	return nil
+}
+
+func matchingSnapshots(source, destination []store.SnapshotEntry) error {
+	if len(source) != len(destination) {
+		return fmt.Errorf("file counts differ: source=%d destination=%d", len(source), len(destination))
+	}
+	for i := range source {
+		if source[i].Path != destination[i].Path || source[i].Size != destination[i].Size || !bytesEqual(source[i].Hash, destination[i].Hash) {
+			return fmt.Errorf("content differs at %q", source[i].Path)
+		}
+	}
+	return nil
+}
+
+func bytesEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyCopyResult(source, destination map[string]entry) error {
+	for name, src := range source {
+		dst, ok := destination[name]
+		if !ok {
+			return fmt.Errorf("destination missing %q", name)
+		}
+		if src.size != dst.size {
+			return fmt.Errorf("destination size mismatch for %q", name)
+		}
+		sourceHash, err := hashStable(src.path, src.size, src.modTime)
+		if err != nil {
+			return fmt.Errorf("verify source %q: %w", name, err)
+		}
+		destinationHash, err := hashStable(dst.path, dst.size, dst.modTime)
+		if err != nil {
+			return fmt.Errorf("verify destination %q: %w", name, err)
+		}
+		if sourceHash != destinationHash {
+			return fmt.Errorf("destination content mismatch for %q", name)
+		}
+	}
+	return nil
+}
+
+func snapshotEntries(entries map[string]entry) ([]store.SnapshotEntry, error) {
+	keys := make([]string, 0, len(entries))
+	for name := range entries {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	result := make([]store.SnapshotEntry, 0, len(keys))
+	for _, name := range keys {
+		e := entries[name]
+		h, err := hashStable(e.path, e.size, e.modTime)
+		if err != nil {
+			return nil, fmt.Errorf("hash %q: %w", name, err)
+		}
+		result = append(result, store.SnapshotEntry{Path: name, Type: "file", Size: e.size, ModTime: e.modTime, Hash: h[:], Present: true})
+	}
+	return result, nil
 }
 
 func resolvedPath(path string) (string, error) {

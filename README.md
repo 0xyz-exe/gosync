@@ -2,7 +2,7 @@
 
 GoSync is a local-first Go directory copy utility. The initial implementation provides deterministic dry-run planning, streaming SHA-256 comparisons, bounded concurrent transfers, and destination-local staged file writes. It is deliberately non-destructive: destination-only files are retained.
 
-> **Status: early development.** Profiles persist in SQLite and can run copy-mode sync jobs. This is not yet the full synchronization platform described in `PRD.md`: profiles do not persist snapshots, baselines, or job history; ignore patterns are not supported during execution; bidirectional sync, mirror deletion, API, dashboard, authentication, crash journal, watcher, Docker image, and release are not implemented. Do not use as a backup system without independent backups.
+> **Status: early development.** Profiles persist in SQLite and can run copy-mode sync jobs. This is not yet the full synchronization platform described in `PRD.md`: profile syncs persist source/destination observations and advance a successful copy baseline after post-sync hash verification, but the baseline does not yet drive planning and no job history is persisted; ignore patterns are not supported during execution; bidirectional sync, mirror deletion, API, dashboard, authentication, crash journal, watcher, Docker image, and release are not implemented. Do not use as a backup system without independent backups.
 
 ## Requirements
 Go 1.27 or newer (module target `go 1.27.0`). SQLite persistence uses the pure-Go `modernc.org/sqlite` driver.

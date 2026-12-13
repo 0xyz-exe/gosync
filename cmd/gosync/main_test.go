@@ -123,6 +123,23 @@ func TestSyncRunsPersistedProfile(t *testing.T) {
 	if !strings.Contains(out.String(), "0 file(s), 0 byte(s); 1 unchanged") {
 		t.Fatalf("not incremental: %s", out.String())
 	}
+	state, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := state.ListProfiles(context.Background())
+	if err != nil || len(profiles) != 1 {
+		t.Fatalf("profile state: %d %v", len(profiles), err)
+	}
+	observed, generation, err := state.LoadSnapshot(context.Background(), profiles[0].ID, "source")
+	if err != nil || generation != 2 || len(observed) != 1 {
+		t.Fatalf("snapshot state: generation=%d entries=%d err=%v", generation, len(observed), err)
+	}
+	baseline, baselineGeneration, err := state.LoadBaseline(context.Background(), profiles[0].ID)
+	if err != nil || baselineGeneration != 2 || len(baseline) != 1 {
+		t.Fatalf("baseline state: generation=%d entries=%d err=%v", baselineGeneration, len(baseline), err)
+	}
+	state.Close()
 	if err := run([]string{"sync", "--profile", "missing", "--db", db, "--dry-run"}, &out, &stderr); err == nil {
 		t.Fatal("missing profile unexpectedly succeeded")
 	}

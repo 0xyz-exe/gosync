@@ -22,6 +22,15 @@ type Profile struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+type SnapshotEntry struct {
+	Path    string
+	Type    string
+	Size    int64
+	ModTime time.Time
+	Hash    []byte
+	Present bool
+}
+
 type Store struct{ db *sql.DB }
 
 func Open(path string) (*Store, error) {
@@ -50,11 +59,53 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("database schema version %d is newer than supported", version)
 	}
-	if version == 1 {
+	if version == 2 {
 		return nil
+	}
+	if version == 1 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE file_snapshots(
+		 profile_id TEXT NOT NULL REFERENCES sync_profiles(id) ON DELETE CASCADE,
+		 side TEXT NOT NULL CHECK(side IN ('source','destination')),
+		 relative_path TEXT NOT NULL, file_type TEXT NOT NULL, file_size INTEGER NOT NULL,
+		 mod_time TEXT NOT NULL, content_hash BLOB NOT NULL, generation INTEGER NOT NULL,
+		 present INTEGER NOT NULL CHECK(present IN (0,1)),
+		 PRIMARY KEY(profile_id,side,relative_path),
+		 CHECK(length(content_hash)=32))`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE snapshot_heads(
+		 profile_id TEXT NOT NULL REFERENCES sync_profiles(id) ON DELETE CASCADE,
+		 side TEXT NOT NULL CHECK(side IN ('source','destination')),
+		 generation INTEGER NOT NULL, PRIMARY KEY(profile_id,side))`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE baseline_heads(
+		 profile_id TEXT PRIMARY KEY REFERENCES sync_profiles(id) ON DELETE CASCADE,
+		 generation INTEGER NOT NULL, committed_at TEXT NOT NULL)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE sync_baselines(
+		 profile_id TEXT NOT NULL REFERENCES sync_profiles(id) ON DELETE CASCADE,
+		 relative_path TEXT NOT NULL, file_type TEXT NOT NULL, file_size INTEGER NOT NULL,
+		 mod_time TEXT NOT NULL, content_hash BLOB NOT NULL,
+		 PRIMARY KEY(profile_id,relative_path), CHECK(length(content_hash)=32))`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX file_snapshots_generation ON file_snapshots(profile_id,side,generation)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(2,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -74,8 +125,149 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.Migrate(ctx)
+}
+
+// ReplaceSnapshot atomically persists a complete scan generation. Call only after a successful full scan.
+func (s *Store) ReplaceSnapshot(ctx context.Context, profileID, side string, generation int64, entries []SnapshotEntry) error {
+	if side != "source" && side != "destination" {
+		return fmt.Errorf("invalid snapshot side %q", side)
+	}
+	if generation < 1 {
+		return fmt.Errorf("snapshot generation must be positive")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM file_snapshots WHERE profile_id=? AND side=?`, profileID, side); err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO file_snapshots(profile_id,side,relative_path,file_type,file_size,mod_time,content_hash,generation,present) VALUES(?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if e.Path == "" || len(e.Hash) != 32 || e.Size < 0 || e.Type == "" {
+			return fmt.Errorf("invalid snapshot entry %q", e.Path)
+		}
+		if _, ok := seen[e.Path]; ok {
+			return fmt.Errorf("duplicate snapshot path %q", e.Path)
+		}
+		seen[e.Path] = struct{}{}
+		present := 0
+		if e.Present {
+			present = 1
+		}
+		if _, err := stmt.ExecContext(ctx, profileID, side, e.Path, e.Type, e.Size, e.ModTime.UTC().Format(time.RFC3339Nano), e.Hash, generation, present); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO snapshot_heads(profile_id,side,generation) VALUES(?,?,?) ON CONFLICT(profile_id,side) DO UPDATE SET generation=excluded.generation`, profileID, side, generation); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
+
+func (s *Store) LoadSnapshot(ctx context.Context, profileID, side string) ([]SnapshotEntry, int64, error) {
+	var generation int64
+	if err := s.db.QueryRowContext(ctx, `SELECT generation FROM snapshot_heads WHERE profile_id=? AND side=?`, profileID, side).Scan(&generation); err != nil && err != sql.ErrNoRows {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT relative_path,file_type,file_size,mod_time,content_hash,generation,present FROM file_snapshots WHERE profile_id=? AND side=? ORDER BY relative_path`, profileID, side)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var entries []SnapshotEntry
+	for rows.Next() {
+		var e SnapshotEntry
+		var stamp string
+		var hash []byte
+		var present int
+		var g int64
+		if err := rows.Scan(&e.Path, &e.Type, &e.Size, &stamp, &hash, &g, &present); err != nil {
+			return nil, 0, err
+		}
+		e.ModTime, _ = time.Parse(time.RFC3339Nano, stamp)
+		e.Hash = append([]byte(nil), hash...)
+		e.Present = present != 0
+		if generation != 0 && generation != g {
+			return nil, 0, fmt.Errorf("mixed snapshot generations")
+		}
+		generation = g
+		entries = append(entries, e)
+	}
+	return entries, generation, rows.Err()
+}
+
+// CommitBaseline replaces the successful state only after the caller completed the entire sync.
+func (s *Store) CommitBaseline(ctx context.Context, profileID string, generation int64, entries []SnapshotEntry) error {
+	if generation < 1 {
+		return fmt.Errorf("baseline generation must be positive")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM sync_baselines WHERE profile_id=?`, profileID); err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO sync_baselines(profile_id,relative_path,file_type,file_size,mod_time,content_hash) VALUES(?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if e.Path == "" || len(e.Hash) != 32 || e.Size < 0 || e.Type == "" {
+			return fmt.Errorf("invalid baseline entry %q", e.Path)
+		}
+		if _, ok := seen[e.Path]; ok {
+			return fmt.Errorf("duplicate baseline path %q", e.Path)
+		}
+		seen[e.Path] = struct{}{}
+		if _, err = stmt.ExecContext(ctx, profileID, e.Path, e.Type, e.Size, e.ModTime.UTC().Format(time.RFC3339Nano), e.Hash); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO baseline_heads(profile_id,generation,committed_at) VALUES(?,?,?) ON CONFLICT(profile_id) DO UPDATE SET generation=excluded.generation,committed_at=excluded.committed_at`, profileID, generation, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) LoadBaseline(ctx context.Context, profileID string) ([]SnapshotEntry, int64, error) {
+	var generation int64
+	if err := s.db.QueryRowContext(ctx, `SELECT generation FROM baseline_heads WHERE profile_id=?`, profileID).Scan(&generation); err != nil && err != sql.ErrNoRows {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT relative_path,file_type,file_size,mod_time,content_hash FROM sync_baselines WHERE profile_id=? ORDER BY relative_path`, profileID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var entries []SnapshotEntry
+	for rows.Next() {
+		var e SnapshotEntry
+		var stamp string
+		if err := rows.Scan(&e.Path, &e.Type, &e.Size, &stamp, &e.Hash); err != nil {
+			return nil, 0, err
+		}
+		e.ModTime, _ = time.Parse(time.RFC3339Nano, stamp)
+		e.Present = true
+		entries = append(entries, e)
+	}
+	return entries, generation, rows.Err()
+}
+
 func (s *Store) CreateProfile(ctx context.Context, p Profile) error {
 	if p.ID == "" || p.Name == "" || p.Source == "" || p.Destination == "" {
 		return fmt.Errorf("profile id, name, source and destination are required")
