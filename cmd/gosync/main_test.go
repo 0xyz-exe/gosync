@@ -272,6 +272,46 @@ func TestCachedPlanUsesBaselineAndForcedVerificationRehashes(t *testing.T) {
 	}
 }
 
+func TestProfileSyncVerifyDetectsSameMetadataEdit(t *testing.T) {
+	root := t.TempDir()
+	src, dst, db := filepath.Join(root, "source"), filepath.Join(root, "destination"), filepath.Join(root, "state.db")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sp, dp := filepath.Join(src, "file"), filepath.Join(dst, "file")
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.WriteFile(sp, []byte("aaaa"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := run([]string{"profile", "create", "--db", db, "--name", "verify", "--source", src, "--destination", dst}, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"sync", "--profile", "verify", "--db", db}
+	if err := run(args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp, []byte("bbbb"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(append(args, "--verify"), &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dp)
+	if err != nil || string(got) != "bbbb" {
+		t.Fatalf("--verify did not sync changed bytes: %q %v", got, err)
+	}
+}
+
 func TestValidateRootsRejectsOverlap(t *testing.T) {
 	root := t.TempDir()
 	if err := validateRoots(root, filepath.Join(root, "child")); err == nil {
