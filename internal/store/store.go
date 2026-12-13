@@ -329,8 +329,8 @@ func (s *Store) CreateProfile(ctx context.Context, p Profile) error {
 	if p.Mode == "" {
 		p.Mode = "copy"
 	}
-	if p.Mode != "copy" {
-		return fmt.Errorf("only copy mode is currently supported")
+	if p.Mode != "copy" && p.Mode != "mirror" {
+		return fmt.Errorf("mode must be copy or mirror")
 	}
 	if p.Workers == 0 {
 		p.Workers = 4
@@ -386,8 +386,8 @@ func (s *Store) UpdateProfile(ctx context.Context, p Profile) error {
 	if p.Mode == "" {
 		p.Mode = "copy"
 	}
-	if p.Mode != "copy" {
-		return fmt.Errorf("only copy mode is currently supported")
+	if p.Mode != "copy" && p.Mode != "mirror" {
+		return fmt.Errorf("mode must be copy or mirror")
 	}
 	if p.Workers < 1 || p.Workers > 256 {
 		return fmt.Errorf("workers must be between 1 and 256")

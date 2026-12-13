@@ -62,6 +62,44 @@ func TestDryRunAndIncrementalCopy(t *testing.T) {
 	}
 }
 
+func TestMirrorDryRunPreviewsDeletesAndNeverMutatesFiles(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "source"), filepath.Join(root, "destination")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "keep.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "keep.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "extra.txt"), []byte("retain until execution enabled"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	args := []string{"sync", "--source", src, "--destination", dst, "--mode", "mirror", "--delete", "--dry-run"}
+	if err := run(args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "delete extra.txt (execution disabled") {
+		t.Fatalf("missing deletion preview: %s", out.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "extra.txt")); err != nil || string(got) != "retain until execution enabled" {
+		t.Fatalf("dry-run changed destination: %q %v", got, err)
+	}
+	out.Reset()
+	if err := run([]string{"sync", "--source", src, "--destination", dst, "--mode", "mirror", "--delete"}, &out, &stderr); err == nil || !strings.Contains(err.Error(), "mirror deletion execution is disabled") {
+		t.Fatalf("got %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "extra.txt")); err != nil || string(got) != "retain until execution enabled" {
+		t.Fatalf("blocked execution changed destination: %q %v", got, err)
+	}
+}
+
 func TestProfileCLIUsesPersistentDatabase(t *testing.T) {
 	root := t.TempDir()
 	src, dst := filepath.Join(root, "source"), filepath.Join(root, "destination")

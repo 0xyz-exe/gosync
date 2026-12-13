@@ -64,7 +64,7 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		_, err := fmt.Fprintln(stdout, "GoSync — safe local directory copy\n\nUsage:\n  gosync sync --source PATH --destination PATH [--dry-run] [--workers N]\n  gosync sync --profile NAME_OR_ID [--db PATH] [--dry-run] [--workers N]\n  gosync version")
+		_, err := fmt.Fprintln(stdout, "GoSync — safe local directory sync\n\nUsage:\n  gosync sync --source PATH --destination PATH [--dry-run] [--workers N] [--mode copy|mirror] [--delete]\n  gosync sync --profile NAME_OR_ID [--db PATH] [--dry-run] [--workers N] [--delete]\n  gosync version")
 		return err
 	}
 	if args[0] != "sync" {
@@ -79,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 	dryRun := fs.Bool("dry-run", false, "print plan without changing files")
 	workers := fs.Int("workers", 0, "maximum concurrent file copies (overrides profile)")
 	verify := fs.Bool("verify", false, "force SHA-256 hashing even when source metadata matches baseline")
+	mode := fs.String("mode", "", "mode: copy or mirror (mirror preview only)")
+	allowDelete := fs.Bool("delete", false, "preview destination-only files for deletion; actual deletion is disabled")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -86,7 +88,7 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		return fmt.Errorf("unexpected arguments")
 	}
 	var profileStore *store.Store
-	var profileID string
+	var profileID, syncMode string
 	if *profileName != "" {
 		s, err := openStore(*dbPath)
 		if err != nil {
@@ -99,10 +101,11 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 			return fmt.Errorf("load profile %q: %w", *profileName, err)
 		}
 		profileID = p.ID
+		syncMode = p.Mode
 		if !p.Enabled {
 			return fmt.Errorf("profile %q is disabled", *profileName)
 		}
-		if p.Mode != "copy" {
+		if p.Mode != "copy" && p.Mode != "mirror" {
 			return fmt.Errorf("profile mode %q is not supported by sync", p.Mode)
 		}
 		if p.Ignores != "" {
@@ -119,6 +122,23 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		}
 	} else if *source == "" || *destination == "" {
 		return fmt.Errorf("--source and --destination are required without --profile; try --help")
+	}
+	if *mode != "" && *mode != "copy" && *mode != "mirror" {
+		return fmt.Errorf("--mode must be copy or mirror")
+	}
+	if profileStore == nil {
+		syncMode = *mode
+		if syncMode == "" {
+			syncMode = "copy"
+		}
+	} else if *mode != "" && *mode != syncMode {
+		return fmt.Errorf("--mode cannot override a stored profile mode")
+	}
+	if syncMode == "mirror" && !*allowDelete {
+		return fmt.Errorf("mirror preview requires explicit --delete authorization")
+	}
+	if *allowDelete && syncMode != "mirror" {
+		return fmt.Errorf("--delete requires mirror mode")
 	}
 	if *workers == 0 {
 		*workers = runtime.NumCPU()
@@ -245,6 +265,13 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("plan sync: %w", err)
 	}
+	var deletions []string
+	if syncMode == "mirror" {
+		deletions, err = planMirrorDeletion(sources, targets, true, true, *allowDelete)
+		if err != nil {
+			return fmt.Errorf("plan mirror: %w", err)
+		}
+	}
 	var total int64
 	for _, a := range plan {
 		total += a.size
@@ -257,11 +284,17 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 		fmt.Fprintf(stdout, "%s %s (%d bytes)\n", verb, a.relative, a.size)
 	}
 	fmt.Fprintf(stdout, "Plan: %d file(s), %d byte(s); %d unchanged.\n", len(plan), total, skipped)
+	for _, path := range deletions {
+		fmt.Fprintf(stdout, "delete %s (execution disabled until durable delete recovery is implemented)\n", path)
+	}
 	if *dryRun {
 		return nil
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return fmt.Errorf("create destination: %w", err)
+	}
+	if syncMode == "mirror" && len(deletions) > 0 {
+		return fmt.Errorf("mirror deletion execution is disabled until durable delete journaling and recovery are implemented")
 	}
 	failures := transfer(ctx, src, dst, plan, *workers, profileStore, jobID)
 	for _, failure := range failures {
