@@ -49,7 +49,7 @@ func main() {
 	}
 }
 
-func run(args []string, stdout, stderr io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) (retErr error) {
 	if len(args) > 0 && args[0] == "profile" {
 		return runProfile(args[1:], stdout, stderr)
 	}
@@ -152,6 +152,27 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("acquire synchronization lock: %w", err)
 	}
 	defer unlock()
+	if profileStore != nil && !*dryRun {
+		jobID, err := newID()
+		if err != nil {
+			return fmt.Errorf("create sync job ID: %w", err)
+		}
+		if err := profileStore.CreateJob(ctx, jobID, profileID, "running"); err != nil {
+			return fmt.Errorf("persist sync job: %w", err)
+		}
+		defer func() {
+			status, message := "succeeded", ""
+			if retErr != nil {
+				status, message = "failed", retErr.Error()
+				if ctx.Err() != nil {
+					status = "cancelled"
+				}
+			}
+			if err := profileStore.FinishJob(context.Background(), jobID, status, message); err != nil && retErr == nil {
+				retErr = fmt.Errorf("persist sync job completion: %w", err)
+			}
+		}()
+	}
 	sources, err := scan(ctx, src)
 	if err != nil {
 		return fmt.Errorf("scan source: %w", err)

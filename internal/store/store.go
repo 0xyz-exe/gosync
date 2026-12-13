@@ -59,11 +59,31 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("database schema version %d is newer than supported", version)
 	}
-	if version == 2 {
+	if version == 3 {
 		return nil
+	}
+	if version == 2 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE operation_journal(
+		 id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES sync_jobs(id) ON DELETE CASCADE,
+		 operation TEXT NOT NULL, relative_path TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('prepared','applied','committed','recovery_required')),
+		 source_hash BLOB, destination_hash BLOB, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX operation_journal_job ON operation_journal(job_id,state)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version,applied_at) VALUES(3,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	if version == 1 {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -376,6 +396,67 @@ func (s *Store) UpdateProfile(ctx context.Context, p Profile) error {
 	}
 	return err
 }
+
+type Job struct {
+	ID         string    `json:"id"`
+	ProfileID  string    `json:"profile_id"`
+	Status     string    `json:"status"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
+func (s *Store) CreateJob(ctx context.Context, id, profileID, status string) error {
+	if id == "" || profileID == "" {
+		return fmt.Errorf("job id and profile id are required")
+	}
+	if status != "planned" && status != "running" {
+		return fmt.Errorf("invalid initial job status %q", status)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sync_jobs(id,profile_id,status,started_at) VALUES(?,?,?,?)`, id, profileID, status, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *Store) FinishJob(ctx context.Context, id, status, message string) error {
+	if status != "succeeded" && status != "failed" && status != "cancelled" {
+		return fmt.Errorf("invalid terminal job status %q", status)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sync_jobs SET status=?,finished_at=?,error=? WHERE id=? AND status IN ('planned','running')`, status, time.Now().UTC().Format(time.RFC3339Nano), message, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+func (s *Store) ListJobs(ctx context.Context, profileID string, limit int) ([]Job, error) {
+	if limit < 1 || limit > 500 {
+		return nil, fmt.Errorf("job limit must be between 1 and 500")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,profile_id,status,started_at,finished_at,error FROM sync_jobs WHERE (?='' OR profile_id=?) ORDER BY started_at DESC LIMIT ?`, profileID, profileID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Job{}
+	for rows.Next() {
+		var j Job
+		var started, finished string
+		if err := rows.Scan(&j.ID, &j.ProfileID, &j.Status, &started, &finished, &j.Error); err != nil {
+			return nil, err
+		}
+		j.StartedAt, _ = time.Parse(time.RFC3339Nano, started)
+		if finished != "" {
+			j.FinishedAt, _ = time.Parse(time.RFC3339Nano, finished)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) DeleteProfile(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM sync_profiles WHERE id=?`, id)
 	if err != nil {

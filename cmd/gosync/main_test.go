@@ -115,6 +115,15 @@ func TestSyncRunsPersistedProfile(t *testing.T) {
 	if err := run([]string{"sync", "--profile", "documents", "--db", db}, &out, &stderr); err != nil {
 		t.Fatal(err)
 	}
+	state, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := state.ListJobs(context.Background(), "", 10)
+	state.Close()
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "succeeded" {
+		t.Fatalf("job history: %+v %v", jobs, err)
+	}
 	got, err := os.ReadFile(filepath.Join(dst, "note.txt"))
 	if err != nil || string(got) != "profile data" {
 		t.Fatalf("profile sync result %q, %v", got, err)
@@ -126,7 +135,7 @@ func TestSyncRunsPersistedProfile(t *testing.T) {
 	if !strings.Contains(out.String(), "0 file(s), 0 byte(s); 1 unchanged") {
 		t.Fatalf("not incremental: %s", out.String())
 	}
-	state, err := openStore(db)
+	state, err = openStore(db)
 	if err != nil {
 		t.Fatal(err)
 	}
