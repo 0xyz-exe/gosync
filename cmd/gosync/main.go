@@ -56,6 +56,9 @@ func run(args []string, stdout, stderr io.Writer) (retErr error) {
 	if len(args) > 0 && args[0] == "init" {
 		return runInit(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "recover" {
+		return runRecovery(args[1:], stdout, stderr)
+	}
 	if len(args) == 1 && args[0] == "version" {
 		_, err := fmt.Fprintln(stdout, version)
 		return err
@@ -655,24 +658,13 @@ func transfer(ctx context.Context, srcRoot, dstRoot string, plan []action, worke
 				}
 				copyErr := copyOne(ctx, srcRoot, dstRoot, a)
 				if state != nil {
-					journalState := "committed"
+					if copyErr == nil {
+						copyErr = state.SetOperationState(context.Background(), operationID, "committed")
+					} else if err := state.SetOperationState(context.Background(), operationID, "recovery_required"); err != nil {
+						copyErr = fmt.Errorf("copy failed (%v); journal recovery update failed: %w", copyErr, err)
+					}
 					if copyErr != nil {
-						journalState = "recovery_required"
-					}
-					stateErr := state.SetOperationState(context.Background(), operationID, "applied")
-					if stateErr == nil && journalState == "committed" {
-						stateErr = state.SetOperationState(context.Background(), operationID, "committed")
-					}
-					if stateErr != nil {
-						copyErr = fmt.Errorf("copy state uncertain; journal update failed: %w", stateErr)
-						if journalState == "committed" {
-							_ = state.SetOperationState(context.Background(), operationID, "recovery_required")
-						}
-					}
-					if journalState == "recovery_required" {
-						if e := state.SetOperationState(context.Background(), operationID, "recovery_required"); e != nil {
-							copyErr = fmt.Errorf("copy failed (%v); journal recovery update failed: %w", copyErr, e)
-						}
+						copyErr = fmt.Errorf("copy state uncertain: %w", copyErr)
 					}
 				}
 				if copyErr != nil {

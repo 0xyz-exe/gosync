@@ -1,0 +1,90 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/0xyz-exe/gosync/internal/store"
+)
+
+func TestRecoveryCommitsOnlyMatchingDestination(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	db := filepath.Join(root, "state.db")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("expected")
+	if err := os.WriteFile(filepath.Join(dst, "match"), content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "different"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{ID: "p", Name: "p", Source: src, Destination: dst, Workers: 1, Enabled: true}
+	if err := s.CreateProfile(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(content)
+	for i, x := range []struct{ id, path string }{{"j1", "match"}, {"j2", "different"}} {
+		jobID := "job" + string(rune('1'+i))
+		if err := s.CreateJob(context.Background(), jobID, p.ID, "running"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PrepareOperation(context.Background(), store.JournalEntry{ID: x.id, JobID: jobID, Operation: "copy", Path: x.path, SourceHash: hash[:]}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetOperationState(context.Background(), x.id, "recovery_required"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	args := []string{"--db", db, "--profile", "p"}
+	if err := runRecovery(args, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Recovered 1 operation(s); 1 require manual reconciliation.") {
+		t.Fatalf("result: %s", out.String())
+	}
+	s, err = openStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pending, err := s.PendingOperationsForProfile(context.Background(), p.ID)
+	if err != nil || len(pending) != 1 || pending[0].ID != "j2" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	if err := runRecovery(args, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.PendingOperationsForProfile(context.Background(), p.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("recovery not idempotent: %+v %v", pending, err)
+	}
+	_ = hash
+	_ = s.Close()
+}
+
+func TestRecoveryRequiresProfile(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := runRecovery(nil, &out, &errOut); err == nil || !strings.Contains(err.Error(), "--profile required") {
+		t.Fatalf("got %v", err)
+	}
+}
